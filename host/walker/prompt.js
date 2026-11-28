@@ -38,6 +38,9 @@ export const WALKER_TOOLS = Object.freeze([
   'read',
   'glob',
   'grep',
+  'team_task_list',
+  'team_task_create',
+  'team_task_update',
 ])
 
 /**
@@ -71,6 +74,7 @@ export function walkerSections({ dog, objective, scope, limits, walkerName }) {
     '不要替狗写代码，也不要把"狗说它做完了"当作完成。',
     '声明完成之前，先调用 `acp_kennel report { dog, evidence, done: true }` 把证据摘要交上去：没有证据会被当场拒绝。',
     '结束前请自己用 `acp_kennel stop` 把这只狗停掉（记录与会话会保留）；这样"walker 结束"与"狗停"是同一个动作，而不是两个人各停一次。',
+    '如果团队模式开启（`team_task_list` 能列出任务），结束前用 `team_task_update` 或 `team_task_create` 留一条证据摘要，让任务板与你的结论是同一份事实。',
   ].join('\n')
 
   const binding = [

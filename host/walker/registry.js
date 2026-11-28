@@ -115,7 +115,16 @@ export function createWalkerRegistry({ ctx, settings, onDiagnostic, now = () => 
           onDiagnostic?.({ kind: 'walker-inject-failed', section: section.name, error: String(error?.message ?? error) })
         }
       }
-      try { agentCtx.tools.restrict({ allow: [...WALKER_TOOLS] }) } catch (error) {
+      // `tools.restrict` refuses unknown names, and team tools are optional
+      // plugins: keep only the allowlist entries this build actually exposes.
+      const toolsService = get('tools')
+      const known = typeof toolsService?.list === 'function'
+        ? new Set((toolsService.list() ?? []).map(tool => tool?.name).filter(Boolean))
+        : null
+      const allow = known === null
+        ? WALKER_TOOLS.filter(name => !name.startsWith('team_task_'))
+        : WALKER_TOOLS.filter(name => known.has(name))
+      try { agentCtx.tools.restrict({ allow }) } catch (error) {
         onDiagnostic?.({ kind: 'walker-restrict-failed', error: String(error?.message ?? error) })
       }
       const record = {

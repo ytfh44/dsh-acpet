@@ -78,7 +78,7 @@ test('attach composes the three sections and the tool allowlist', async () => {
   assert.equal(record.dog, 'guide_x')
   assert.deepEqual(child.sections.map(item => item.name), ['kennel:walker:rules', 'kennel:walker:binding', 'kennel:walker:done'])
   assert.ok(child.sections[0].order < -1000)
-  assert.deepEqual(child.restriction, { allow: [...WALKER_TOOLS] })
+  assert.deepEqual(child.restriction, { allow: WALKER_TOOLS.filter(name => !name.startsWith('team_task_')) })
   assert.equal(walkers.forDog('guide_x').state, WALKER_STATE.WALKING)
 })
 
@@ -100,7 +100,7 @@ test('a team-forced child becomes a self-binding walker', () => {
   assert.equal(record.selfBind, true)
   assert.equal(record.dog, null)
   assert.match(child.sections[1].text, /未绑定/)
-  assert.deepEqual(child.restriction, { allow: [...WALKER_TOOLS] })
+  assert.deepEqual(child.restriction, { allow: WALKER_TOOLS.filter(name => !name.startsWith('team_task_')) })
 })
 
 test('a child without the seams is refused and disables walker afterwards', async () => {
