@@ -216,6 +216,39 @@ export function apply(ctx, config = {}) {
     })
     ctx.effect(() => webServer.register({ kind: 'exact', path: TICKET_PATH, handler: (req, res) => void handlers.ticket(req, res) }))
     ctx.effect(() => webServer.register({ kind: 'exact', path: STREAM_PATH, handler: (req, res) => void handlers.stream(req, res) }))
+
+    // The human's heel switch. Same-origin + the front door's rejection check,
+    // because plugin routes are otherwise unauthenticated.
+    const heelRoute = async (req, res) => {
+      const respond = (status, body) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify(body))
+      }
+      if (req.method !== 'POST') {
+        res.setHeader?.('allow', 'POST')
+        respond(405, { error: 'method not allowed' })
+        return
+      }
+      try {
+        const connection = get('connection')
+        const rejection = connection?.requestRejection?.(req)
+        if (rejection) {
+          respond(rejection.status ?? 403, { error: rejection.message ?? 'forbidden' })
+          return
+        }
+        const body = await readJson(req)
+        const sessionId = typeof body.sessionId === 'string' && body.sessionId.length > 0 ? body.sessionId : null
+        if (sessionId === null) {
+          respond(400, { error: 'sessionId is required' })
+          return
+        }
+        const heel = await service.setHeel(sessionId, body.enabled === true)
+        respond(200, { sessionId, heel })
+      } catch (error) {
+        respond(400, { error: String(error?.message ?? error) })
+      }
+    }
+    ctx.effect(() => webServer.register({ kind: 'exact', path: HEEL_PATH, handler: (req, res) => void heelRoute(req, res) }))
     ctx.effect(() => () => handlers.dispose())
   }
 

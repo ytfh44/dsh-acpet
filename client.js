@@ -783,6 +783,7 @@ window.__ModuleLoader__.load({
 
     const BOARD_TAB_ID = 'dsh-acpet-kennel'
     const BOARD_PATH = 'acpet/kennel'
+    const BOARD_PATH_HEEL = '/acpet/kennel/heel'
     const COLUMNS = ['name', 'target', 'state', 'walker', 'owner', 'cwd', 'probe', 'turn']
     const BOARD_NS = 'dsh-acpet.board'
 
@@ -813,6 +814,9 @@ window.__ModuleLoader__.load({
       'walker.failed': '失败',
       'walker.abandoned': '已放弃',
       'walker.disabled': 'Walker 不可用',
+      'heel.on': '随行：开',
+      'heel.off': '随行：关',
+      'heel.hint': 'Heel 模式：这只会话派生的狗必须有 walker 随行',
       'state.running': '运行中',
       'state.stopped': '已停止',
       'state.dead_session': '会话失效',
@@ -844,6 +848,9 @@ window.__ModuleLoader__.load({
       'walker.failed': 'failed',
       'walker.abandoned': 'abandoned',
       'walker.disabled': 'walker unavailable',
+      'heel.on': 'heel: on',
+      'heel.off': 'heel: off',
+      'heel.hint': 'Heel mode: dogs this session spawns must have a walker alongside',
       'state.running': 'running',
       'state.stopped': 'stopped',
       'state.dead_session': 'dead session',
@@ -982,7 +989,21 @@ window.__ModuleLoader__.load({
         h('span', null,
           stream.phase === 'disabled' ? h('span', { style: boardStyles.badge }, t('disabled')) : null,
           stream.phase === 'stale' ? h('span', { style: boardStyles.badge }, t('stale', { seconds: staleSeconds })) : null,
-          stream.phase === 'connecting' ? h('span', { style: boardStyles.badge }, t('connecting')) : null))
+          stream.phase === 'connecting' ? h('span', { style: boardStyles.badge }, t('connecting')) : null,
+          snapshot?.heel === null || snapshot?.heel === undefined ? null : h('button', {
+            type: 'button',
+            style: boardStyles.toggle,
+            title: t('heel.hint'),
+            onClick: () => {
+              const next = snapshot.heel !== true
+              void fetch(BOARD_PATH_HEEL, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionId, enabled: next }),
+              }).catch(() => {})
+            },
+          }, snapshot.heel === true ? t('heel.on') : t('heel.off'))))
       if (!sessionId) return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.notice }, t('noSession')))
       if (stream.phase === 'disabled') return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.notice }, t('disabled')))
       if (stream.phase === 'error') return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.error }, stream.error ?? 'stream error'))

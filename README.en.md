@@ -81,7 +81,10 @@ Heel is a session-level "this dog must have someone alongside it" mode. The `wal
 - **Who becomes a walker**: with Heel and Team both on, every newly created subagent is composed the same way (type replacement); with only Heel on, only the children spawned by `walk` (recognised by the `session-walker-` prefix).
 - **Three dog sources**: a new dog by default; an explicit `dog` to reuse a running one; `resumeFrom` to create a new dog while loading/resuming the old dog's ACP sessions (strict evidence gate — refused with the evidence when unsupported).
 - **Interventions**: prompt/continue, cancel the current turn, stop the dog, report. **No restart**, no writing code. Completion requires reproducible evidence (command output / test result / file diff).
+- **Visibility**: the dog still belongs to its owner; `walk` registers the walker session as the dog's **trustee**, so the walker can see and drive it without changing what the owner sees.
 - **State**: Heel lives in the `heel` map of `kennel.<profile>.json` (session-scoped, durable); walker relationships are memory-only, so a restart rebuilds nothing and the dog comes back as `stopped`.
+
+The human's switch sits next to the board title (`POST /acpet/kennel/heel`, same origin + auth); the model's switch is `acp_kennel { action: "heel" }`.
 
 Config (volatile): `walkIdleMinutes` (60), `walkStallRounds` (5), `walkSoftCap` (4), `walkModel`.
 

@@ -116,3 +116,7 @@
 31. `tools.restrict` 对**未知工具名直接抛错**（不是忽略），所以白名单只能列真实存在的全局工具名；没有 `ls`。
 32. Heel 是**会话级 durable 状态**，但落在 `kennel.<profile>.json` 的 `heel` 映射里，而不是会话投影：`session.append` 的输入结构与读投影 API 尚未验证，先不引入未证实的依赖。
 33. walker 关系**只在内存**：重启后不重建 walker，狗按既有规则恢复为 `stopped`，Heel 状态保留。
+
+34. 狗仍然归**主人**：`walk` 在子代理首轮之前把 walker 的 `childId` 登记成狗的**受托者**（`designateWalker`），可见域对「主人 sessionId 或受托 sessionId」放行；`stop`/`forget`/结算收割时解除。否则 walker 会看不到自己被指派的那只狗（实测过：它会转而另建一只）。
+35. 看板第八列显示 walker 状态与 objective；人的 Heel 开关走 `POST /acpet/kennel/heel`（同源 + `requestRejection`，未带凭证时 403、非 POST 时 405），而不是计划里的会话命令——插件路由已验证可用，命令通道未验证。
+36. **同生共死**由 8 秒结算收割器落地：walker 对应的子代理不再 live（且已存在超过 15 秒）即判定其轮次结束，停掉那只狗并解除受托；`selfBind`（团队强制转化、尚未绑狗）只释放记录。

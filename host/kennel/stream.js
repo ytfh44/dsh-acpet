@@ -126,6 +126,7 @@ export function createStreamHandlers({ service, tickets, authorize, viewerFor, d
         if (decorator === null) return snapshot
         return {
           ...snapshot,
+          heel: typeof service.heelEnabled === 'function' ? service.heelEnabled(sessionId) : null,
           own: snapshot.own.map(decorator),
           adoptable: snapshot.adoptable.map(decorator),
         }
