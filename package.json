@@ -1,8 +1,9 @@
 {
   "name": "dsh-acpet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "ACP (Agent Client Protocol v1) client for DSH: operate external coding agents and their subagents, blocking or in the background, with dynamic capability probing.",
   "keywords": [
     "dsh-plugin",
@@ -22,14 +23,18 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./kennel": "./kennel.js",
     "./icon": "./icon.svg",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "kennel.js",
     "client.js",
     "cordis.patch.yml",
     "host/*.js",
+    "host/kennel/*.js",
     "locale/*.json",
     "icon.svg",
     "README.md",

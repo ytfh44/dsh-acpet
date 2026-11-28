@@ -6,21 +6,22 @@ A DSH plugin that turns the **ACP (Agent Client Protocol, v1)** client into a se
 
 > Naming note: people sometimes say "Agent Communication Protocol", but these two CLIs implement the **Agent Client Protocol** (JSON-RPC 2.0 over stdio / NDJSON). This plugin implements the latter; the package name stays `dsh-acpet`.
 
-## Tools (11)
+## Tools (12)
 
 | Tool | What it does |
 | --- | --- |
 | `acp_agents` | Lists configured targets with availability, connection state, cached capability verdicts and the startup-probe state (read-only; starts no process) |
 | `acp_probe` | **Dynamic capability probing**: merges declared / observed / runtime evidence and reports mismatches and implementation quirks |
-| `acp_connect` | Starts (or reuses) a process and runs `initialize`, optionally creating a session in the same call |
-| `acp_session` | Session lifecycle: new / load / resume / list / close / delete / set_mode / set_config_option |
-| `acp_prompt` | Sends a prompt: blocking with a wait window, or `background:true` to hand the turn to a harness job; accepts `policy` / `model` |
-| `acp_cancel` | Cancels a run, a session's foreground work, or one subagent child session when the capability allows it |
+| `acp_connect` | Starts (or reuses) a process and runs `initialize`, optionally creating a session in the same call; with Kennel on, starts or reuses your **default dog** |
+| `acp_session` | Session lifecycle: new / load / resume / list / close / delete / set_mode / set_config_option; accepts `dog` |
+| `acp_prompt` | Sends a prompt: blocking with a wait window, or `background:true` to hand the turn to a harness job; accepts `policy` / `model` / `dog` |
+| `acp_cancel` | Cancels a run, a session's foreground work, or one subagent child session when the capability allows it; accepts `dog` |
 | `acp_status` | Read-only snapshot: connections, sessions, runs, pending requests, terminals, usage, subagents, diagnostics, probe cache |
 | `acp_updates` | Incremental event reads by `seq` cursor; **a read never starts an agent just to show history**, and history stays readable after a disconnect (`connectionId: null`) |
 | `acp_subagents` | Inspects subagents a server exposes: list (titles, state, capabilities, tool counts) and get (a child's full projection) |
 | `acp_answer` | Answers a pending permission or elicitation request, or switches a connection's permission policy |
-| `acp_disconnect` | Closes sessions and terminates the process; `force:true` terminates immediately and drops the connection record (pending requests settle at once) |
+| `acp_disconnect` | Closes sessions and terminates the process; with Kennel on it **stops your default dog** (the record survives), and `force:true` terminates immediately |
+| `acp_kennel` | **The pack**: list / start / stop / restart / adopt / rename / prune / forget / status (see below) |
 
 ## Blocking and background work
 
@@ -54,6 +55,23 @@ The cache is **profile-scoped**: `$DSH_HOME/dsh-acpet-data/capabilities.json` (d
 - It never blocks startup; one failing target only adds a diagnosis and a state, leaving other targets alone; plugin unload, HMR, or turning the switch off aborts a probe in flight.
 - Turn it off with `probe.autoProbe: false` (or the page switch). Manual refresh stays available to agents through `acp_probe { refresh: true }`.
 - The state is visible per target under `acp_agents.autoProbe` and at the top level of `acp_status.autoProbe` (`running` / `done` / `failed` / `aborted` / `idle`, with `trigger`, `cached`, duration and mismatch/quirk counts).
+
+## Kennel (the pack)
+
+Kennel is this bundle's **second component** (Loader row `dsh-acpet/kennel`) and can be enabled or disabled independently of the tool row. It keeps ACP agent processes as "dogs" — named, started, stopped, restarted, adopted and pruned — with a **read-only** board in the right sidebar. **Only the model starts and stops dogs**; humans only watch.
+
+- **Default (Kennel off)**: each session gets one implicit dog on demand whose cwd is that session's working directory; behaviour is exactly the 0.1 behaviour.
+- **Kennel on**: a session may keep a pack; tools accept an optional `dog`, defaulting to the session's default dog; `acp_connect` / `acp_disconnect` start and stop that default dog.
+- **Names**: `base_<epoch seconds in base36>`, base is lowercase kebab; `rename` takes a base only and recomputes the stamp; names are unique across the pack (same-second collisions get `-2`); the real name is echoed back.
+- **States**: `running` → `stopped` (process gone, record kept) → `dead_session` (the ACP sessions no longer exist). stop = cancel → close → terminate, with a 15 s grace before a forced kill.
+- **Restart** is evidence-gated: sessions are restored only when `session/load` or `session/resume` is supported; unknown triggers one shallow probe first; otherwise the call reports why and the dog is marked `dead_session`.
+- **Visibility**: your own dogs always; **stopped** dogs of *other sessions in the same workspace* (owner session `header.cwd` string-equal) are visible and `adopt`-able; other sessions' running dogs are invisible. A dog's `cwd` is its execution directory and plays no part in visibility.
+- **Persistence**: `$DSH_HOME/dsh-acpet-data/kennel.<profile>.json` (atomic write). A corrupt document is moved to `.corrupt-<ts>`, rebuilt, and reported; **implicit dogs are never persisted**.
+- **Cleanup**: stopped records have no TTL; `prune` (by default only `dead_session`; ordinary stopped dogs need an explicit `state`) and `forget` are explicit. Nothing is restarted automatically after a host restart.
+- **Limits**: 8 running per session / 16 per host by default (editable on the Kennel page); exceeding a limit is refused with the candidates that could be stopped.
+- **Board**: right-sidebar tab, seven columns (name / target / state / owner / dog cwd / last probe / in-flight), an "adoptable" section collapsed by default, a `stale` badge with exponential reconnect backoff, and an explicit "not enabled" state.
+- **Transport**: SSE at `/acpet/kennel/stream` over DSH's own HTTP server. Every request passes `ctx.connection.requestRejection` (Host/Origin fence + signed cookie) and then a single-use ticket (30 s, bound to one session). Frames are `snapshot` / `delta` with `seq` (a gap forces a reconnect and a fresh snapshot) plus a 15 s heartbeat. `/acpet/kennel/ticket` issues tickets.
+- **Telling the model**: the Kennel row registers a stable system-prompt section; "a dog stopped" style changes are queued as a one-shot note delivered with that session's next `acp_kennel` result (`AssembleContext` carries no session, so per-session prompt injection is not available).
 
 ## Error hints and manual refresh
 
@@ -103,15 +121,19 @@ Test coverage (mock profiles `full/minimal/lying-declared/silent-impl/auth-requi
 
 ```
 index.js            plugin entry (Config schema + tool registration + system prompt section + startup probe wiring)
-client.js           Client half: the Plugins → dsh-acpet configuration page (a projection of the Host settings form)
+kennel.js           Kennel row entry (provides acpetKennel, the acp_kennel tool, the SSE routes and its prompt section)
+client.js           Client half: the configuration page plus the right-sidebar kennel board
 locale/             en.json / zh.json: the row and detail page title/description
 icon.svg            plugin row icon
 host/               jsonrpc / transport / connection / client-handlers / transcript /
                     capability / capability-store / prober / policy / registry / service / tools / schema /
-                    config (volatile reads) / targets (defaults and normalization) / autoprobe (startup probing) / hints (error hints)
-test/unit           pure functions: jsonrpc, transcript, capability, policy, config, hints, volatile paths
+                    config (volatile reads) / targets (defaults and normalization) / autoprobe / hints
+host/kennel/        names / state (records and visibility) / store (persistence and corruption) /
+                    service (the pack) / stream (tickets, SSE frames, handlers)
+test/unit           pure functions: jsonrpc, transcript, capability, policy, config, hints, volatile paths, kennel domain
 test/integration    connections, probing, subagents, inbound handlers, plugin registration and service,
-                    live target updates, startup self-probing, error hints, the configuration page
+                    live target updates, startup self-probing, error hints, the config page and board registration,
+                    the kennel service
 test/real           real agents (ACPET_REAL=1)
 scripts             probe / conformance / render-report / resolve-executable / test
 reports/            conformance.json + conformance.md (generated, git-ignored)

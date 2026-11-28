@@ -127,6 +127,30 @@ export async function apply(ctx, config = {}) {
   const unregisterTools = createTools(service, { config }).map(definition => ctx.tools.register(definition))
   ctx.systemPrompt.section({ name: 'dshAcpet', order: 0, text: () => promptText(config) })
 
+  // The Kennel row borrows the resolved targets and a fresh registry from this
+  // row: one definition of what a target is, one connection table per dog.
+  if (typeof ctx.provide === 'function') {
+    ctx.provide('acpetCore', {
+      config,
+      defaultTargetId: () => registry.defaultTargetId(),
+      createRegistry: () => createRegistry({ ctx, config, transcript, spawn }),
+      async probeCapability(targetId) {
+        const result = await prober.probe({ target: targetId, depth: 'shallow', refresh: false })
+        const verdicts = result?.capability?.verdicts ?? []
+        return {
+          supported: verdicts.filter(item => item.verdict === 'supported').map(item => item.method),
+          evidence: {
+            at: Date.now(),
+            version: result?.agentInfo?.version ?? null,
+            mismatches: (result?.capability?.mismatches ?? []).length,
+            quirks: (result?.capability?.quirks ?? []).length,
+            depth: result?.depth ?? null,
+          },
+        }
+      },
+    })
+  }
+
   // The settings page commits volatile values into the running fiber and emits
   // the exact changed paths. The registry rebuilds its target list from the
   // refs; only a material change closes a live connection.

@@ -35,13 +35,43 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
     return registry.connectionFor(targetId)
   }
 
-  const connectionOf = async (agent, { connectionId, target } = {}) => {
-    if (connectionId) return registry.get(String(connectionId))
+  const kennelOf = () => (typeof ctx.get === 'function' ? ctx.get('acpetKennel') : null)
+  const kennelActive = () => {
+    const kennel = kennelOf()
+    return kennel && kennel.ready === true ? kennel : null
+  }
+
+  /**
+   * Resolve the connection a call means, plus the dog that owns it when the
+   * pack is enabled. The pack is soft: without it every call keeps today's
+   * single-agent behaviour.
+   */
+  const resolveConnection = async (agent, { connectionId, target, dog } = {}) => {
+    if (connectionId) return { connection: registry.get(String(connectionId)), dog: null }
+    const kennel = kennelActive()
+    if (kennel) {
+      const record = dog ? await kennel.resolve(agent, dog) : await kennel.ensureDefault(agent, {})
+      const bound = await kennel.connection(agent, record.name)
+      return { connection: bound.connection, dog: record.name }
+    }
+    if (dog) {
+      throw new AcpError(ACP_ERROR.METHOD_UNSUPPORTED, 'Kennel is not enabled; enable the dsh-acpet-kennel row to use named dogs')
+    }
     const targetId = target ?? defaultTargetId()
     const existing = registry.connectionFor(targetId)
-    if (existing?.alive) return existing
+    if (existing?.alive) return { connection: existing, dog: null }
     const opened = await registry.connect({ target: targetId, cwd: workspace(agent) })
-    return opened.connection
+    return { connection: opened.connection, dog: null }
+  }
+
+  /** The connection alone, for callers that do not care who owns it. */
+  const connectionOf = async (agent, args) => (await resolveConnection(agent, args)).connection
+
+  /** Record a session the tool row just created on a dog. */
+  const noteKennelSession = async (dogName, sessionId) => {
+    const kennel = kennelActive()
+    if (!kennel || !dogName || !sessionId) return
+    try { await kennel.noteSession(dogName, sessionId) } catch { /* bookkeeping is best-effort */ }
   }
 
   const sessionSummary = (connection, sessionId) => {
@@ -134,6 +164,40 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
 
     /** Open (or reuse) a connection, optionally creating a session immediately. */
     async connect(agent, args) {
+      const kennel = kennelActive()
+      if (kennel && !args.connectionId) {
+        const record = args.dog
+          ? await kennel.resolve(agent, args.dog)
+          : await kennel.ensureDefault(agent, { target: args.target, cwd: args.cwd })
+        const bound = await kennel.connection(agent, record.name)
+        const connection = bound.connection
+        const result = {
+          connectionId: connection.id,
+          target: connection.target.id,
+          reused: true,
+          resolved: connection.resolved ?? null,
+          fingerprint: connection.capability?.fingerprint ?? null,
+          attempts: [],
+          protocolVersion: connection.capability?.protocolVersion ?? null,
+          agentInfo: connection.capability?.agentInfo ?? null,
+          authMethods: connection.capability?.authMethods ?? [],
+          capabilities: connection.capabilitySummary?.() ?? null,
+          session: null,
+          dog: record.name,
+        }
+        if (args.session) {
+          const options = args.session === true ? {} : args.session
+          const created = await connection.newSession({
+            cwd: options.cwd ?? record.cwd,
+            additionalDirectories: options.additionalDirectories ?? [],
+            systemPrompt: options.systemPrompt,
+            mcpServers: options.mcpServers ?? [],
+          })
+          result.session = created
+          await noteKennelSession(record.name, created?.sessionId)
+        }
+        return result
+      }
       const targetId = args.target ?? defaultTargetId()
       const cwd = args.cwd ?? workspace(agent)
       const opened = await registry.connect({ target: targetId, cwd })
@@ -167,7 +231,7 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
 
     /** Session lifecycle: one action per ACP method. */
     async session(agent, args) {
-      const connection = await connectionOf(agent, args)
+      const { connection, dog } = await resolveConnection(agent, args)
       const action = args.action
       switch (action) {
         case 'new': {
@@ -177,6 +241,7 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
             systemPrompt: args.systemPrompt,
             mcpServers: args.mcpServers ?? [],
           })
+          await noteKennelSession(dog, created?.sessionId)
           return { connectionId: connection.id, action, ...created }
         }
         case 'load': {
@@ -206,13 +271,14 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
 
     /** Send a prompt, either waiting for the turn or handing it to a background job. */
     async prompt(agent, exec, args) {
-      const connection = await connectionOf(agent, args)
+      const { connection, dog } = await resolveConnection(agent, args)
       const prompt = promptBlocks(args.prompt)
       if (!prompt) throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'prompt must be a string or a content block array')
       let sessionId = args.sessionId
       if (!sessionId) {
         const created = await connection.newSession({ cwd: args.cwd ?? workspace(agent), additionalDirectories: args.additionalDirectories ?? [], mcpServers: [] })
         sessionId = created.sessionId
+        await noteKennelSession(dog, sessionId)
       }
       if (args.model) {
         const record = connection.sessions.get(String(sessionId))
@@ -460,6 +526,22 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
 
     /** Close sessions and terminate one connection. */
     async disconnect(agent, args) {
+      const kennel = kennelActive()
+      if (kennel && !args.connectionId) {
+        const record = args.dog
+          ? await kennel.resolve(agent, args.dog)
+          : await kennel.ensureDefault(agent, {})
+        const stopped = await kennel.stop(agent, record.name, { force: args.force === true })
+        return {
+          connectionId: '',
+          target: record.target,
+          closed: true,
+          forced: args.force === true,
+          closedSessions: [...(record.acpSessionIds ?? [])],
+          dog: record.name,
+          state: stopped?.state ?? 'stopped',
+        }
+      }
       const connection = await connectionOf(agent, args)
       const closed = []
       if (args.closeSessions !== false) {

@@ -51,3 +51,15 @@
           maxTranscriptBytes: 2097152
         jobs:
           enabled: true
+
+    # The Kennel component. A subpath row never becomes a Client source, which
+    # is why the pack can live in this package next to the tool row while the
+    # board is rendered by the package's single ./client bundle.
+    - id: dsh-acpet-kennel
+      name: dsh-acpet/kennel
+      config:
+        maxRunningPerSession: 8
+        maxRunningGlobal: 16
+        allowAdopt: true
+        stopGraceMs: 15000
+        boardRefreshMs: 1500

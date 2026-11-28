@@ -1,0 +1,409 @@
+/**
+ * The pack: dogs, their processes, and the transitions between states.
+ *
+ * The Kennel row owns this service and provides it as `acpetKennel`. The tool
+ * row reads it through `ctx.get` when it is present; the pack itself borrows
+ * the tool row's resolved targets through `acpetCore` so both halves always
+ * agree on what a target is.
+ * @module dsh-acpet/kennel/service
+ */
+
+import { AcpError, ACP_ERROR } from '../errors.js'
+import { composeName, isValidBase, toBase } from './names.js'
+import {
+  DOG_STATE, checkCapacity, countsOf, createDog, markDeadSession, markRunning, markStopped,
+  publicDog, splitFor,
+} from './state.js'
+
+/** Verbs the pack accepts for one dog. */
+export class KennelError extends AcpError {}
+
+/**
+ * @param {object} options - collaborators.
+ * @returns {object} the pack service.
+ */
+export function createKennelService({ ctx, config, core, settings, store, now = () => Date.now(), onDiagnostic }) {
+  /** name → record */
+  const dogs = new Map()
+  /** name → { connection, registry } */
+  const live = new Map()
+  let seq = 0
+  let loaded = false
+  let disposed = false
+  const listeners = new Set()
+
+  const emit = () => {
+    seq += 1
+    for (const listener of listeners) {
+      try { listener(seq) } catch { /* a broken subscriber must not break the pack */ }
+    }
+  }
+
+  const persist = async () => {
+    try {
+      await store.save([...dogs.values()], seq)
+    } catch (error) {
+      onDiagnostic?.({ kind: 'kennel-store-write-failed', error: String(error?.message ?? error) })
+    }
+  }
+
+  const ensureLoaded = async () => {
+    if (loaded) return
+    const document = await store.load()
+    seq = Math.max(seq, Number(document.seq) || 0)
+    for (const record of document.dogs) {
+      // A record that was running when the host exited is stopped now.
+      if (record.state === DOG_STATE.RUNNING) record.state = DOG_STATE.STOPPED
+      dogs.set(record.name, record)
+    }
+    loaded = true
+  }
+
+  const viewerOf = agent => {
+    const session = agent?.session
+    const cwd = session?.header?.cwd
+    const sessionId = session?.id ?? session?.header?.id
+    if (typeof cwd !== 'string' || cwd.length === 0) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'this session has no working directory; kennel needs one')
+    return { sessionId: String(sessionId ?? 'unknown'), cwd }
+  }
+
+  const byName = (viewer, name) => {    const dog = dogs.get(String(name ?? ''))
+    if (!dog) throw new KennelError(ACP_ERROR.SESSION_UNKNOWN, 'no dog named ' + String(name))
+    const visibility = dog.ownerSessionId === viewer.sessionId
+      ? 'own'
+      : (dog.ownerCwd === viewer.cwd && dog.state !== DOG_STATE.RUNNING ? 'adoptable' : null)
+    if (!visibility) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'dog ' + dog.name + ' is not visible to this session')
+    return dog
+  }
+
+  const requireCore = () => {
+    if (!core || typeof core.createRegistry !== 'function') {
+      throw new KennelError(ACP_ERROR.METHOD_UNSUPPORTED, 'the dsh-acpet tool row is disabled; enable it to run dogs')
+    }
+    return core
+  }
+
+  /** Registry + connection for one dog, created on first use. */
+  const runtimeOf = dog => {
+    const existing = live.get(dog.name)
+    if (existing) return existing
+    const runtime = requireCore()
+    const registry = runtime.createRegistry()
+    const entry = { registry, connection: null }
+    live.set(dog.name, entry)
+    return entry
+  }
+
+  const connectDog = async dog => {
+    const entry = runtimeOf(dog)
+    if (entry.connection?.alive) return entry.connection
+    const opened = await entry.registry.connect({ target: dog.target, cwd: dog.cwd })
+    entry.connection = opened.connection
+    return opened.connection
+  }
+
+  const limits = () => ({
+    maxPerSession: Number(settings().maxRunningPerSession) || 8,
+    maxGlobal: Number(settings().maxRunningGlobal) || 16,
+  })
+
+  const graceMs = () => Number(settings().stopGraceMs) || 15000
+
+  /** Graceful stop: cancel each session, close them, then terminate. */
+  const stopDog = async (dog, { force = false } = {}) => {
+    const entry = live.get(dog.name)
+    if (!entry) {
+      markStopped(dog, now())
+      return { cancelled: [] }
+    }
+    const cancelled = []
+    if (!force && entry.connection?.alive) {
+      for (const sessionId of dog.acpSessionIds) {
+        try { entry.registry.diagnose?.({ kind: 'kennel-cancel', dog: dog.name, sessionId }) } catch { /* diagnostics are best-effort */ }
+        try { await entry.connection.cancel({ sessionId }) } catch { /* the peer may already be gone */ }
+        cancelled.push(sessionId)
+      }
+    }
+    try { await entry.registry.disconnect(entry.connection?.id ?? '', { force }) } catch { /* already gone */ }
+    try { await entry.registry.disposeAll() } catch { /* already gone */ }
+    live.delete(dog.name)
+    markStopped(dog, now())
+    return { cancelled }
+  }
+
+  /** Project the pack for an explicit viewer (the stream has no agent). */
+  const listedFor = async viewer => {
+    await ensureLoaded()
+    const split = splitFor(dogs.values(), viewer)
+    return {
+      own: split.own.map(dog => publicDog(dog, now())),
+      adoptable: split.adoptable.map(dog => publicDog(dog, now(), { adoptable: true })),
+      counts: countsOf(split),
+    }
+  }
+
+  return {
+    get ready() { return true },
+    get seq() { return seq },
+
+    /** Load persisted records once; the tool row calls this before anything else. */
+    async init() { await ensureLoaded() },
+
+    /** All records for a viewer, split by visibility. */
+    async list(agent) {
+      return listedFor(viewerOf(agent))
+    },
+
+    /** Same projection for a caller that only has a session id and its cwd. */
+    async listFor(viewer) {
+      return listedFor(viewer)
+    },
+
+    /** Snapshot used by the stream and by `status`. */
+    async snapshot(agent) {
+      return { seq, ...(await listedFor(viewerOf(agent))) }
+    },
+
+    /** Snapshot for an explicit viewer. */
+    async snapshotFor(viewer) {
+      return { seq, ...(await listedFor(viewer)) }
+    },
+
+    /** Resolve a dog the viewer may act on. */
+    async resolve(agent, name) {
+      await ensureLoaded()
+      return byName(viewerOf(agent), name)
+    },
+
+    /** The viewer's default dog, created on first use when allowed. */
+    async ensureDefault(agent, { target, cwd } = {}) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const own = [...dogs.values()].filter(dog => dog.ownerSessionId === viewer.sessionId)
+      const running = own.find(dog => dog.state === DOG_STATE.RUNNING)
+      if (running) return running
+      if (own.length > 0) return own[0]
+      const runtime = requireCore()
+      const chosen = target ?? runtime.defaultTargetId?.()
+      if (!chosen) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'no ACP target is configured')
+      const name = composeName(toBase(chosen), candidate => dogs.has(candidate), now())
+      const dog = createDog({ name, target: chosen, cwd: cwd ?? viewer.cwd, ownerSessionId: viewer.sessionId, ownerCwd: viewer.cwd, now: now() })
+      dogs.set(name, dog)
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Start a new dog. */
+    async start(agent, { target, name, cwd } = {}) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const runtime = requireCore()
+      const chosen = target ?? runtime.defaultTargetId?.()
+      if (!chosen) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'target is required')
+      const capacity = checkCapacity(dogs.values(), viewer, limits())
+      if (!capacity.ok) throw new KennelError(ACP_ERROR.INVALID_REQUEST, capacity.reason, { candidates: capacity.candidates })
+      const base = name === undefined || name === null || name === '' ? toBase(chosen) : String(name)
+      if (!isValidBase(base)) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'invalid dog name: ' + base + ' (lowercase kebab only)')
+      const finalName = composeName(base, candidate => dogs.has(candidate), now())
+      const dog = createDog({
+        name: finalName,
+        target: String(chosen),
+        cwd: cwd === undefined || cwd === null || cwd === '' ? viewer.cwd : String(cwd),
+        ownerSessionId: viewer.sessionId,
+        ownerCwd: viewer.cwd,
+        now: now(),
+      })
+      dogs.set(dog.name, dog)
+      try {
+        await connectDog(dog)
+        markRunning(dog)
+      } catch (error) {
+        dogs.delete(dog.name)
+        throw error
+      }
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Stop a dog; the record survives as `stopped`. */
+    async stop(agent, name, { force = false } = {}) {
+      await ensureLoaded()
+      const dog = byName(viewerOf(agent), name)
+      await stopDog(dog, { force })
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Restart a stopped dog, restoring its ACP sessions only on evidence. */
+    async restart(agent, name) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const dog = byName(viewer, name)
+      const runtime = requireCore()
+      const probe = await runtime.probeCapability(dog.target)
+      const loadable = probe?.supported?.includes('session/load') || probe?.supported?.includes('session/resume')
+      if (!loadable) {
+        dog.restartable = false
+        dog.lastProbe = probe?.evidence ?? dog.lastProbe
+        emit()
+        await persist()
+        throw new KennelError(ACP_ERROR.METHOD_UNSUPPORTED, 'peer does not support session/load or session/resume; ' + dog.name + ' cannot be restarted', {
+          evidence: probe?.evidence ?? null,
+        })
+      }
+      const capacity = checkCapacity(dogs.values().filter(item => item.name !== dog.name), viewer, limits())
+      if (!capacity.ok) throw new KennelError(ACP_ERROR.INVALID_REQUEST, capacity.reason, { candidates: capacity.candidates })
+      const connection = await connectDog(dog)
+      const restored = []
+      for (const sessionId of dog.acpSessionIds) {
+        try {
+          if (probe.supported.includes('session/load')) await connection.loadSession({ sessionId, cwd: dog.cwd, additionalDirectories: [] })
+          else await connection.resumeSession({ sessionId, cwd: dog.cwd, additionalDirectories: [] })
+          restored.push(sessionId)
+        } catch (error) {
+          onDiagnostic?.({ kind: 'kennel-restart-session-failed', dog: dog.name, sessionId, error: String(error?.message ?? error) })
+        }
+      }
+      if (dog.acpSessionIds.length > 0 && restored.length === 0) {
+        markDeadSession(dog, now())
+        emit()
+        await persist()
+        throw new KennelError(ACP_ERROR.SESSION_UNKNOWN, 'none of ' + dog.name + "'s sessions could be restored; it is marked dead_session", { evidence: probe?.evidence ?? null })
+      }
+      markRunning(dog, restored.length > 0 ? restored : dog.acpSessionIds)
+      dog.restartable = true
+      dog.lastProbe = probe?.evidence ?? dog.lastProbe
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Take over a stopped dog left by another session in this workspace. */
+    async adopt(agent, name) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const dog = byName(viewer, name)
+      if (dog.ownerSessionId === viewer.sessionId) return dog
+      if (settings().allowAdopt === false) throw new KennelError(ACP_ERROR.METHOD_UNSUPPORTED, 'adoption is disabled by configuration')
+      dog.ownerSessionId = viewer.sessionId
+      dog.ownerCwd = viewer.cwd
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Rename a dog; the timestamp is recomputed, the base is caller-supplied. */
+    async rename(agent, name, base) {
+      await ensureLoaded()
+      const dog = byName(viewerOf(agent), name)
+      if (!isValidBase(String(base ?? ''))) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'invalid dog base: ' + String(base) + ' (lowercase kebab only)')
+      const previous = dog.name
+      const next = composeName(String(base), candidate => dogs.has(candidate) && candidate !== previous, now())
+      dogs.delete(previous)
+      dog.name = next
+      dogs.set(next, dog)
+      const entry = live.get(previous)
+      if (entry) {
+        live.delete(previous)
+        live.set(next, entry)
+      }
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Delete records; ordinary stopped dogs need an explicit state filter. */
+    async prune(agent, { olderThanMs = 0, state = 'dead_session', owner } = {}) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const threshold = now() - Number(olderThanMs || 0)
+      const removed = []
+      for (const dog of [...dogs.values()]) {
+        if (dog.ownerSessionId !== viewer.sessionId) continue
+        if (state !== null && state !== undefined && dog.state !== state) continue
+        if (owner !== undefined && dog.ownerSessionId !== owner) continue
+        if (olderThanMs && (dog.stoppedAt ?? dog.createdAt) > threshold) continue
+        dogs.delete(dog.name)
+        live.delete(dog.name)
+        removed.push(dog.name)
+      }
+      if (removed.length > 0) { emit(); await persist() }
+      return removed
+    },
+
+    /** Drop one record, stopping its process first when it still runs. */
+    async forget(agent, name) {
+      await ensureLoaded()
+      const dog = byName(viewerOf(agent), name)
+      if (dog.state === DOG_STATE.RUNNING) await stopDog(dog, { force: true })
+      dogs.delete(dog.name)
+      live.delete(dog.name)
+      emit()
+      await persist()
+      return dog
+    },
+
+    /** Live connection for one dog (the tool row prompts through this). */
+    async connection(agent, name) {
+      await ensureLoaded()
+      const dog = byName(viewerOf(agent), name)
+      if (dog.state !== DOG_STATE.RUNNING) throw new KennelError(ACP_ERROR.INVALID_REQUEST, dog.name + ' is ' + dog.state + '; start or restart it first')
+      const connection = await connectDog(dog)
+      return { dog, connection, registry: live.get(dog.name).registry }
+    },
+
+    /** Record a session id the tool row created for a dog. */
+    async noteSession(name, sessionId) {
+      const dog = dogs.get(String(name))
+      if (!dog) return
+      if (!dog.acpSessionIds.includes(sessionId)) dog.acpSessionIds = [...dog.acpSessionIds, sessionId]
+      markRunning(dog, dog.acpSessionIds)
+      emit()
+      await persist()
+    },
+
+    /** Record the newest probe verdict on the dog for the board. */
+    async noteProbe(name, evidence) {
+      const dog = dogs.get(String(name))
+      if (!dog) return
+      dog.lastProbe = evidence
+      emit()
+    },
+
+    /** Subscribe to pack changes; returns the disposer. */
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+
+    /** Reap everything: the Kennel component is being disabled. */
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      const budget = 20000
+      const started = now()
+      const running = [...dogs.values()].filter(dog => dog.state === DOG_STATE.RUNNING)
+      for (const dog of running) {
+        if (now() - started > budget) {
+          await stopDog(dog, { force: true })
+          continue
+        }
+        const remaining = Math.max(0, budget - (now() - started))
+        await Promise.race([
+          stopDog(dog, { force: false }),
+          new Promise(resolve => setTimeout(resolve, Math.min(remaining, graceMs())).unref?.()),
+        ])
+        if (dogs.get(dog.name)?.state === DOG_STATE.RUNNING) await stopDog(dog, { force: true })
+      }
+      for (const entry of live.values()) {
+        try { await entry.registry.disposeAll() } catch { /* already gone */ }
+      }
+      live.clear()
+      if (running.length > 0) { emit(); await persist() }
+      listeners.clear()
+    },
+  }
+}

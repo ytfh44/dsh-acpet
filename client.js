@@ -777,11 +777,219 @@ window.__ModuleLoader__.load({
       return props.view === 'summary' ? h(Summary, props) : h(Page, props)
     }
 
+    // ---------------------------------------------------------------- board --
+    // The right-sidebar monitor. Read-only by design: start/stop belong to the
+    // model, so this surface only shows what the pack reports.
+
+    const BOARD_TAB_ID = 'dsh-acpet-kennel'
+    const BOARD_PATH = 'acpet/kennel'
+    const COLUMNS = ['name', 'target', 'state', 'owner', 'cwd', 'probe', 'turn']
+    const BOARD_NS = 'dsh-acpet.board'
+
+    const boardZh = {
+      'tab': '犬舍',
+      'title': '犬舍',
+      'guide': '看模型的犬群',
+      'empty': '犬舍里还没有狗。让模型用 acp_kennel start 养一只。',
+      'adoptable': '可认领（{count}）',
+      'disabled': 'Kennel 未启用。在「插件」里启用 dsh-acpet-kennel 这一行即可。',
+      'noSession': '还没有选中的会话，犬舍按会话划分可见域。',
+      'stale': '数据已过期 {seconds}s',
+      'connecting': '正在连接…',
+      'col.name': '名字',
+      'col.target': 'target',
+      'col.state': '状态',
+      'col.owner': '主人',
+      'col.cwd': '工作目录',
+      'col.probe': '探测',
+      'col.turn': '在途',
+      'state.running': '运行中',
+      'state.stopped': '已停止',
+      'state.dead_session': '会话失效',
+    }
+    const boardEn = {
+      'tab': 'Kennel',
+      'title': 'Kennel',
+      'guide': 'The model’s pack',
+      'empty': 'No dogs yet. Ask the model to run acp_kennel start.',
+      'adoptable': 'Adoptable ({count})',
+      'disabled': 'Kennel is not enabled. Turn on the dsh-acpet-kennel row under Plugins.',
+      'noSession': 'No session selected; the kennel splits visibility per session.',
+      'stale': 'Stale by {seconds}s',
+      'connecting': 'Connecting…',
+      'col.name': 'Name',
+      'col.target': 'target',
+      'col.state': 'State',
+      'col.owner': 'Owner',
+      'col.cwd': 'Working dir',
+      'col.probe': 'Probe',
+      'col.turn': 'Turn',
+      'state.running': 'running',
+      'state.stopped': 'stopped',
+      'state.dead_session': 'dead session',
+    }
+
+    const boardStyles = {
+      root: { display: 'flex', flexDirection: 'column', gap: 8, padding: 10, color: TOKENS.text, fontSize: 12, lineHeight: '18px' },
+      head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+      title: { fontSize: 13, fontWeight: 600 },
+      badge: { fontSize: 11, color: TOKENS.textDim, background: TOKENS.surfaceRaised, border: TOKENS.border, borderRadius: 9, padding: '0 6px' },
+      table: { width: '100%', borderCollapse: 'collapse' },
+      th: { textAlign: 'left', color: TOKENS.textDim, fontWeight: 600, fontSize: 11, padding: '2px 6px', borderBottom: TOKENS.border },
+      td: { padding: '3px 6px', borderBottom: TOKENS.border, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 160 },
+      dim: { color: TOKENS.textDim },
+      notice: { margin: 0, color: TOKENS.textDim, fontSize: 12 },
+      toggle: { font: 'inherit', fontSize: 12, color: TOKENS.textDim, background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' },
+      error: { margin: 0, color: TOKENS.error, fontSize: 12 },
+    }
+
+    /** Pick the session this panel reports for: the scoped one, else the newest. */
+    function useBoardSession(ctx, props) {
+      const [id, setId] = React.useState(() => props.sessionId ?? props.session?.id ?? null)
+      React.useEffect(() => {
+        const scoped = props.sessionId ?? props.session?.id
+        if (scoped) { setId(scoped); return undefined }
+        const source = ctx.get?.('sessions')?.list
+        if (!source) return undefined
+        const sync = () => {
+          const state = typeof source.getSnapshot === 'function' ? source.getSnapshot() : {}
+          const ids = Array.isArray(state?.ids) ? state.ids : []
+          let best = null
+          for (const entry of ids) {
+            const updatedAt = state?.byId?.[entry]?.updatedAt ?? 0
+            if (!best || updatedAt > best.updatedAt) best = { id: entry, updatedAt }
+          }
+          setId(best ? best.id : null)
+        }
+        sync()
+        const dispose = typeof source.subscribe === 'function' ? source.subscribe(sync) : undefined
+        return () => { if (typeof dispose === 'function') dispose() }
+      }, [ctx, props.sessionId, props.session])
+      return id
+    }
+
+    /** Ticket + SSE with exponential backoff and an honest staleness clock. */
+    function useKennelStream(sessionId) {
+      const [state, setState] = React.useState({ phase: 'idle', snapshot: null, staleAt: null, error: null })
+      React.useEffect(() => {
+        if (!sessionId) { setState({ phase: 'idle', snapshot: null, staleAt: null, error: null }); return undefined }
+        let disposed = false
+        let source = null
+        let timer = null
+        let attempt = 0
+        const backoff = () => Math.min(15000, 1000 * Math.pow(2, attempt))
+        const close = () => { try { source?.close() } catch { /* already closed */ } source = null }
+        const schedule = () => {
+          if (disposed) return
+          const delay = backoff()
+          attempt += 1
+          timer = setTimeout(() => { timer = null; void connect() }, delay)
+          timer.unref?.()
+        }
+        const connect = async () => {
+          if (disposed) return
+          try {
+            setState(previous => ({ ...previous, phase: previous.snapshot ? 'live' : 'connecting' }))
+            const response = await fetch(BOARD_PATH + '/ticket?session=' + encodeURIComponent(sessionId), { headers: { accept: 'application/json' } })
+            if (response.status === 404) {
+              setState({ phase: 'disabled', snapshot: null, staleAt: null, error: null })
+              return
+            }
+            if (!response.ok) throw new Error('ticket ' + response.status)
+            const issued = await response.json()
+            if (disposed) return
+            close()
+            source = new EventSource(BOARD_PATH + '/stream?session=' + encodeURIComponent(sessionId) + '&ticket=' + encodeURIComponent(issued.ticket))
+            source.addEventListener('message', event => {
+              try {
+                const payload = JSON.parse(event.data)
+                const snapshot = payload.payload ?? payload
+                attempt = 0
+                setState({ phase: 'live', snapshot, staleAt: null, error: null })
+              } catch { /* a malformed frame is ignored; the next one resyncs */ }
+            })
+            source.addEventListener('error', () => {
+              close()
+              if (disposed) return
+              setState(previous => ({ ...previous, phase: previous.snapshot ? 'stale' : 'connecting', staleAt: Date.now() }))
+              schedule()
+            })
+          } catch (error) {
+            if (disposed) return
+            setState(previous => ({ ...previous, phase: previous.snapshot ? 'stale' : 'error', error: String(error?.message ?? error) }))
+            schedule()
+          }
+        }
+        void connect()
+        return () => {
+          disposed = true
+          close()
+          if (timer) clearTimeout(timer)
+        }
+      }, [sessionId])
+      return state
+    }
+
+    function BoardRow({ dog, t }) {
+      const probe = dog.lastProbe ? [dog.lastProbe.version, dog.lastProbe.quirks ? 'q' + dog.lastProbe.quirks : null].filter(Boolean).join(' · ') : '—'
+      return h('tr', null,
+        h('td', { style: boardStyles.td }, dog.name),
+        h('td', { style: boardStyles.td }, dog.target),
+        h('td', { style: boardStyles.td }, t('state.' + dog.state)),
+        h('td', { style: boardStyles.td }, String(dog.ownerSessionId ?? '').slice(-6)),
+        h('td', { style: withStyle(boardStyles.td, boardStyles.dim), title: dog.cwd }, dog.cwd),
+        h('td', { style: withStyle(boardStyles.td, boardStyles.dim) }, probe),
+        h('td', { style: withStyle(boardStyles.td, boardStyles.dim) }, dog.turns ? String(dog.turns) : '—'))
+    }
+
+    function KennelBoard(props) {
+      const ctx = props.ctx
+      const t = props.t
+      const sessionId = useBoardSession(ctx, props)
+      const stream = useKennelStream(sessionId)
+      const [open, setOpen] = React.useState(false)
+      const snapshot = stream.snapshot
+      const own = snapshot?.own ?? []
+      const adoptable = snapshot?.adoptable ?? []
+      const staleSeconds = stream.staleAt ? Math.max(0, Math.round((Date.now() - stream.staleAt) / 1000)) : 0
+      const head = h('div', { style: boardStyles.head },
+        h('span', { style: boardStyles.title }, t('title')),
+        h('span', null,
+          stream.phase === 'disabled' ? h('span', { style: boardStyles.badge }, t('disabled')) : null,
+          stream.phase === 'stale' ? h('span', { style: boardStyles.badge }, t('stale', { seconds: staleSeconds })) : null,
+          stream.phase === 'connecting' ? h('span', { style: boardStyles.badge }, t('connecting')) : null))
+      if (!sessionId) return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.notice }, t('noSession')))
+      if (stream.phase === 'disabled') return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.notice }, t('disabled')))
+      if (stream.phase === 'error') return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.error }, stream.error ?? 'stream error'))
+      if (own.length === 0 && adoptable.length === 0) {
+        return h('div', { style: boardStyles.root }, head, h('p', { style: boardStyles.notice }, t('empty')))
+      }
+      const table = h('table', { style: boardStyles.table },
+        h('thead', null, h('tr', null, COLUMNS.map(column => h('th', { key: column, style: boardStyles.th }, t('col.' + column))))),
+        h('tbody', null, own.map(dog => h(BoardRow, { key: dog.name, dog, t }))))
+      const adoptToggle = adoptable.length > 0
+        ? h('button', { type: 'button', style: boardStyles.toggle, onClick: () => setOpen(value => !value) },
+          t('adoptable', { count: adoptable.length }))
+        : null
+      const adoptRows = adoptable.length > 0 && open
+        ? h('table', { style: boardStyles.table },
+          h('tbody', null, adoptable.map(dog => h(BoardRow, { key: dog.name, dog, t }))))
+        : null
+      return h('div', { style: boardStyles.root }, head, table, adoptToggle, adoptRows)
+    }
+
+    function BoardTitle(props) {
+      const t = props.t
+      return h('span', null, t('title'))
+    }
+
     return {
       inject: ['slots', 'locale', 'configForms'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-acpet:locale')
+        ctx.effect(() => ctx.locale.register(BOARD_NS, { zh: boardZh, en: boardEn }), 'dsh-acpet:board-locale')
         const t = ctx.locale.bind(NS)
+        const bt = ctx.locale.bind(BOARD_NS)
         const configForm = ctx.configForms.get(ENTRY_ID)
         ctx.effect(() => ctx.configForms.whileServed([ENTRY_ID], () =>
           ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
@@ -790,6 +998,31 @@ window.__ModuleLoader__.load({
             locale: NS,
             inject: () => ({ configForm, t }),
           }, Entry))), 'dsh-acpet:config-page')
+
+        // The kennel tab exists in this bundle even when the kennel row is off;
+        // it reports that state instead of pretending to be missing.
+        const tabs = ctx.get?.('sidebarRightTabs')
+        if (tabs?.register) {
+          ctx.effect(() => tabs.register({
+            id: BOARD_TAB_ID,
+            kind: BOARD_TAB_ID,
+            priority: 'extension',
+            title: () => bt('tab'),
+            guide: [{ id: BOARD_TAB_ID, order: 90, title: () => bt('title'), description: () => bt('guide') }],
+          }), 'dsh-acpet:board-tab-type')
+          ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab',
+            key: BOARD_TAB_ID,
+            locale: BOARD_NS,
+            inject: () => ({ ctx, t: bt }),
+          }, KennelBoard)), 'dsh-acpet:board-tab')
+          ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab.title',
+            key: BOARD_TAB_ID,
+            locale: BOARD_NS,
+            inject: () => ({ t: bt }),
+          }, BoardTitle)), 'dsh-acpet:board-tab-title')
+        }
       },
     }
   },

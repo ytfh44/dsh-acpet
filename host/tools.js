@@ -129,6 +129,7 @@ const PROMPT_CONTENT = {
 }
 
 const TARGET = { type: 'string', maxLength: 64, allowEmpty: false }
+const DOG = { type: 'string', maxLength: 128, allowEmpty: false }
 const SESSION_ID = { type: 'string', maxLength: 256, allowEmpty: false }
 
 const DEPTH = { type: 'string', enum: ['declare', 'shallow', 'full'] }
@@ -174,15 +175,16 @@ export function createTools(service, options = {}) {
     },
     {
       name: 'acp_connect',
-      description: 'Start (or reuse) an ACP server process and negotiate initialize. Optionally create a session in the same call. Returns the agent identity, protocol version, auth methods and the capability summary. Idempotent per target while the process lives.',
+      description: 'Start (or reuse) an ACP server process and negotiate initialize. Optionally create a session in the same call. With the Kennel component enabled this starts or reuses your default dog instead. Returns the agent identity, protocol version, auth methods and the capability summary. Idempotent per target while the process lives.',
       parameters: parameters({
         target: TARGET,
+        dog: DOG,
         cwd: { type: 'string', maxLength: 1024 },
         session: { oneOf: [{ type: 'boolean' }, { type: 'object', additionalProperties: true }] },
       }, []),
       output: output(CONNECT_SHAPE),
       async execute(args, exec) {
-        validateArgs({ type: 'object', properties: { target: TARGET, cwd: { type: 'string', maxLength: 1024 }, session: { oneOf: [{ type: 'boolean' }, { type: 'object', additionalProperties: true }] } }, additionalProperties: false }, args ?? {})
+        validateArgs({ type: 'object', properties: { target: TARGET, dog: DOG, cwd: { type: 'string', maxLength: 1024 }, session: { oneOf: [{ type: 'boolean' }, { type: 'object', additionalProperties: true }] } }, additionalProperties: false }, args ?? {})
         const result = await service.connect(exec.agent, args ?? {})
         return make(CONNECT_SHAPE, { ...result, attempts: result.attempts ?? [] })
       },
@@ -193,6 +195,7 @@ export function createTools(service, options = {}) {
       parameters: parameters({
         connectionId: { type: 'string', maxLength: 64 },
         target: TARGET,
+        dog: DOG,
         action: { type: 'string', enum: ['new', 'load', 'resume', 'list', 'close', 'delete', 'set_mode', 'set_config_option'] },
         sessionId: SESSION_ID,
         cwd: { type: 'string', maxLength: 1024 },
@@ -211,6 +214,7 @@ export function createTools(service, options = {}) {
           properties: {
             connectionId: { type: 'string', maxLength: 64 },
             target: TARGET,
+            dog: DOG,
             action: { type: 'string', enum: ['new', 'load', 'resume', 'list', 'close', 'delete', 'set_mode', 'set_config_option'] },
             sessionId: SESSION_ID,
             cwd: { type: 'string', maxLength: 1024 },
@@ -236,6 +240,7 @@ export function createTools(service, options = {}) {
       parameters: parameters({
         connectionId: { type: 'string', maxLength: 64 },
         target: TARGET,
+        dog: DOG,
         sessionId: SESSION_ID,
         cwd: { type: 'string', maxLength: 1024 },
         additionalDirectories: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } },
@@ -252,6 +257,7 @@ export function createTools(service, options = {}) {
           properties: {
             connectionId: { type: 'string', maxLength: 64 },
             target: TARGET,
+            dog: DOG,
             sessionId: SESSION_ID,
             cwd: { type: 'string', maxLength: 1024 },
             additionalDirectories: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } },
@@ -274,6 +280,7 @@ export function createTools(service, options = {}) {
       parameters: parameters({
         connectionId: { type: 'string', maxLength: 64 },
         target: TARGET,
+        dog: DOG,
         sessionId: SESSION_ID,
         runId: { type: 'string', maxLength: 64 },
         childId: SESSION_ID,
@@ -285,6 +292,7 @@ export function createTools(service, options = {}) {
           properties: {
             connectionId: { type: 'string', maxLength: 64 },
             target: TARGET,
+            dog: DOG,
             sessionId: SESSION_ID,
             runId: { type: 'string', maxLength: 64 },
             childId: SESSION_ID,
@@ -419,10 +427,11 @@ export function createTools(service, options = {}) {
     },
     {
       name: 'acp_disconnect',
-      description: 'Close the sessions this client created and terminate the ACP server process. force:true skips session/close and stops the process immediately.',
+      description: 'Close the sessions this client created and terminate the ACP server process. With the Kennel component enabled this stops your default dog (its record survives as stopped). force:true skips session/close and stops the process immediately.',
       parameters: parameters({
         connectionId: { type: 'string', maxLength: 64 },
         target: TARGET,
+        dog: DOG,
         closeSessions: { type: 'boolean' },
         force: { type: 'boolean' },
       }, []),
@@ -433,6 +442,7 @@ export function createTools(service, options = {}) {
           properties: {
             connectionId: { type: 'string', maxLength: 64 },
             target: TARGET,
+            dog: DOG,
             closeSessions: { type: 'boolean' },
             force: { type: 'boolean' },
           },

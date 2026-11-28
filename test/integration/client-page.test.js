@@ -101,6 +101,7 @@ async function renderPage(props) {
     effect: run => { run(); return () => {} },
     locale: { register: () => () => {}, bind: () => key => '«' + key + '»' },
     configForms: { get: () => null, whileServed: (_namespaces, register) => register(new Set()) },
+    get: () => undefined,
     slots: {
       inject: (_name, register) => register(),
       register: (_options, component) => { Component = component; return () => {} },
@@ -109,6 +110,39 @@ async function renderPage(props) {
   assert.equal(typeof Component, 'function', 'the client half must register a component')
   return Component(props)
 }
+
+/** Mount the client half and record every slot registration it makes. */
+async function mountClient(extras = {}) {
+  const spec = await loadSpec()
+  const plugin = spec.factory(name => {
+    if (name === 'react') return fakeReact()
+    throw new Error('the client bundle requires an unexpected module: ' + name)
+  })
+  const registrations = []
+  const tabs = []
+  plugin.apply({
+    effect: run => { run(); return () => {} },
+    locale: { register: () => () => {}, bind: () => key => '«' + key + '»' },
+    configForms: { get: () => null, whileServed: (_namespaces, register) => register(new Set()) },
+    get: name => (name === 'sidebarRightTabs' ? { register: spec => { tabs.push(spec); return () => {} } } : extras.get?.(name)),
+    slots: {
+      inject: (_name, register) => register(),
+      register: (options, component) => { registrations.push({ options, component }); return () => {} },
+    },
+  })
+  return { registrations, tabs }
+}
+
+test('the kennel board registers its tab, body and title', async () => {
+  const { registrations, tabs } = await mountClient()
+  assert.deepEqual(tabs.map(tab => tab.id), ['dsh-acpet-kennel'])
+  const names = registrations.map(item => item.options.name).sort()
+  assert.deepEqual(names, ['plugins.row.config', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title'])
+  const title = registrations.find(item => item.options.name === 'sidebar.right.pane.tab.title')
+  assert.equal(title.options.key, 'dsh-acpet-kennel')
+  const body = registrations.find(item => item.options.name === 'sidebar.right.pane.tab')
+  assert.equal(typeof body.component, 'function')
+})
 
 const t = key => '«' + key + '»'
 

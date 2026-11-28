@@ -86,7 +86,16 @@
 - **启动探测状态**：`acp_agents` 每 target 的 `autoProbe` 与 `acp_status` 顶层 `autoProbe`；字段含 `state/trigger/at/depth/cached/durationMs/mismatchCount/quirkCount/error`。
 - **依赖**：Host 侧唯一运行依赖是 `@deepseek-ai/schemastery`（`Config` 需要）。`link:` 安装不会替被链接包装依赖，必须先在插件目录 `pnpm install`。
 
-## 7. 明确不做（v1）
+20. Kennel 是同一包的**子路径 row**（`dsh-acpet/kennel`）。子路径 row 不参与 Client 组合（`exactPackageSpecifier` 对子路径返回 undefined），所以一个包可以同时拥有工具行与犬舍行；看板必须由主包的 `./client` 注册。
+21. 两条 row 的依赖是**双向软依赖**：Kennel 经 `ctx.get('acpetCore')` 借主行的 target 解析与 registry 工厂，主行经 `ctx.get('acpetKennel')` 借犬舍；任一方缺席都退回各自可用的形态，不使用 `inject` 硬绑。
+22. 狗的可见域按**主人会话** `header.cwd` 字符串完全相等划分；狗的 `cwd` 是执行目录，不参与可见域；别人 running 的狗永远不可见。adopt 只发生在同 workspace 的 stopped 狗上。
+23. 停 = 进程终结、记录保留（`stopped`）；记录不设 TTL，只由 `prune` / `forget` 显式删除；宿主重启后一律以 stopped 出现，绝不自动拉起。
+24. 重启必须先有证据：`session/load` 或 `session/resume` 为 supported 才恢复，未知先浅探测；恢复全部失败才标 `dead_session`。
+25. 看板通道 = SSE + `requestRejection` + 单次票据（30s、绑 sessionId）。插件路由默认无鉴权，`requestRejection` 不是可选项。
+26. 删路由不会关闭已升级/已建立的长连接：`registerUpgrade`/`register` 的 disposer 只移除路由，SSE 的 `res` 必须自己跟踪并在释放时 `destroy()`；注册 socket 在 `res.on('close')` 时移除。
+27. 一次性通知只能随工具结果返回：`AssembleContext` 只有 `{scope, signal}`，没有会话，因此无法按会话注入 system prompt（Q38 的降级实现）。
+
+## 8. 明确不做（v1）
 
 - ACP v2 / Preview 方法；REST 版 Agent Communication Protocol。
 - 插件页之外的 UI 卡片/侧栏、持久化 ACP transcript、跨进程恢复、远程 transport（Streamable HTTP）。
