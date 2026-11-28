@@ -960,9 +960,10 @@ window.__ModuleLoader__.load({
     function BoardRow({ dog, t }) {
       const probe = dog.lastProbe ? [dog.lastProbe.version, dog.lastProbe.quirks ? 'q' + dog.lastProbe.quirks : null].filter(Boolean).join(' · ') : '—'
       const walker = dog.walker ?? null
+      const mark = walker?.verdict ? (walker.verdict.ok ? ' ✓' : ' ✗') : ''
       const walkerCell = walker === null
         ? t('walker.none')
-        : t('walker.' + walker.state) + (walker.forced ? ' · F' : '')
+        : t('walker.' + walker.state) + (walker.forced ? ' · F' : '') + mark
       return h('tr', null,
         h('td', { style: boardStyles.td }, dog.name),
         h('td', { style: boardStyles.td }, dog.target),

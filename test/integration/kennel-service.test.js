@@ -219,3 +219,31 @@ test('ensureDefault creates exactly one dog per session', async () => {
     assert.equal(listed.own.length, 1)
   } finally { await h.cleanup() }
 })
+
+test('resumeFrom restores an old dog session onto a new dog on evidence', async () => {
+  const h = await harness()
+  try {
+    const old = await h.service.start(h.agent(CWD), { target: 'mock', name: 'old' })
+    await h.service.noteSession(old.name, 'acp-old-1')
+    await h.service.stop(h.agent(CWD), old.name)
+
+    const fresh = await h.service.start(h.agent(CWD), { target: 'mock', name: 'fresh' })
+    const restored = await h.service.resumeSessions(h.agent(CWD), fresh.name, ['acp-old-1'])
+    assert.deepEqual(restored, ['acp-old-1'])
+    const listed = await h.service.list(h.agent(CWD))
+    const record = listed.own.find(item => item.name === fresh.name)
+    assert.equal(record.state, 'running')
+    assert.deepEqual(record.acpSessionIds, ['acp-old-1'])
+  } finally { await h.cleanup() }
+})
+
+test('resumeFrom refuses when the peer cannot load or resume', async () => {
+  const h = await harness({ supported: [] })
+  try {
+    const fresh = await h.service.start(h.agent(CWD), { target: 'mock', name: 'fresh2' })
+    await assert.rejects(
+      h.service.resumeSessions(h.agent(CWD), fresh.name, ['nope']),
+      /does not support session\/load or session\/resume/,
+    )
+  } finally { await h.cleanup() }
+})
