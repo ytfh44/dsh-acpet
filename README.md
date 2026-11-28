@@ -86,7 +86,7 @@ Heel 是会话级的「必须有人随行」模式。`acp_kennel` 的 `walk` 动
 - **可见性**：狗仍归主人；`walk` 把 walker 的会话登记为这只狗的**受托者**，因此 walker 能看到并驱动它，主人的可见性不受影响。
 - **状态与恢复**：Heel 存在 `kennel.<profile>.json` 的 `heel` 映射（会话级、durable）；walker 关系只在内存，重启后不重建，狗按既有规则恢复为 `stopped`。
 
-人的开关在右侧栏「犬舍」标题旁（`POST /acpet/kennel/heel`，同源 + 鉴权）；模型的开关是 `acp_kennel { action: "heel" }`。
+人的开关在**模型/思考强度菜单**里，与「启用智能体团队协作」同一行样式（同槽位、同原语）；看板标题旁另有一个快捷开关；模型的开关是 `acp_kennel { action: "heel" }`。
 
 配置（volatile）：`walkIdleMinutes`(60)、`walkStallRounds`(5)、`walkSoftCap`(4)、`walkModel`。
 

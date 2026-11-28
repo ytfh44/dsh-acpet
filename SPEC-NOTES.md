@@ -118,7 +118,7 @@
 33. walker 关系**只在内存**：重启后不重建 walker，狗按既有规则恢复为 `stopped`，Heel 状态保留。
 
 34. 狗仍然归**主人**：`walk` 在子代理首轮之前把 walker 的 `childId` 登记成狗的**受托者**（`designateWalker`），可见域对「主人 sessionId 或受托 sessionId」放行；`stop`/`forget`/结算收割时解除。否则 walker 会看不到自己被指派的那只狗（实测过：它会转而另建一只）。
-35. 看板第八列显示 walker 状态与 objective；人的 Heel 开关走 `POST /acpet/kennel/heel`（同源 + `requestRejection`，未带凭证时 403、非 POST 时 405），而不是计划里的会话命令——插件路由已验证可用，命令通道未验证。
+35. 看板第八列显示 walker 状态与 objective；人的 Heel 开关有两个入口：`conversation.input.model.options`（与 shipped 的 agent-team 滑块同槽位、同原语、同 row 形状，读走 `GET /acpet/kennel/heel?session=`、写走 POST）与看板标题旁的快捷开关。两者都经过 `requestRejection`（未带凭证 403、未支持方法 405）。计划里的会话命令通道没有采用。
 36. **同生共死**由 8 秒结算收割器落地：walker 对应的子代理不再 live（且已存在超过 15 秒）即判定其轮次结束，停掉那只狗并解除受托；`selfBind`（团队强制转化、尚未绑狗）只释放记录。
 
 37. 监督循环是**事实推送**而不是代办：8 秒 ticker 用 transcript 游标轮询每只正在被遛的狗，命中空闲/越界/停滞信号后，把事实用 followup 推给**仍然 live** 的 walker；它自己从不 cancel/prompt/stop，同类信号 60 秒内只推一次。

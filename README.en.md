@@ -86,7 +86,7 @@ Heel is a session-level "this dog must have someone alongside it" mode. The `wal
 - **Visibility**: the dog still belongs to its owner; `walk` registers the walker session as the dog's **trustee**, so the walker can see and drive it without changing what the owner sees.
 - **State**: Heel lives in the `heel` map of `kennel.<profile>.json` (session-scoped, durable); walker relationships are memory-only, so a restart rebuilds nothing and the dog comes back as `stopped`.
 
-The human's switch sits next to the board title (`POST /acpet/kennel/heel`, same origin + auth); the model's switch is `acp_kennel { action: "heel" }`.
+The human's switch sits in the **model / reasoning menu**, next to "Enable agent teamwork" and built from the same primitives and row shape; the board title keeps a shortcut; the model's switch is `acp_kennel { action: "heel" }`.
 
 Config (volatile): `walkIdleMinutes` (60), `walkStallRounds` (5), `walkSoftCap` (4), `walkModel`.
 
