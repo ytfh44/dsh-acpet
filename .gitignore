@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Generated probe/conformance output (contains machine-specific paths)
+reports/
+
+# Runtime data written by the plugin (capability cache)
+dsh-acpet-data/
+
+# Local DSH project memory — private and machine-local
+.dsh-project-memory/
+
+# Logs and coverage
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+coverage/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+/**
+ * Real-implementation conformance run: probe real ACP servers one after another
+ * (omp first, then opencode), then write a capability matrix that separates what
+ * each server declares from what it actually did.
+ *
+ * Usage: node scripts/conformance.mjs [--targets omp,opencode] [--no-deep]
+ */
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { createTranscriptStore } from '../host/transcript.js'
+import { createRegistry } from '../host/registry.js'
+import { createProber } from '../host/prober.js'
+import { createNodeSpawnAdapter } from '../host/transport.js'
+import { resolveExecutable, verifyExecutable } from './resolve-executable.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const reports = join(here, '..', 'reports')
+const workspace = join(here, '..', '.probe-workspace')
+
+const argv = process.argv.slice(2)
+const option = (name, fallback) => {
+  const index = argv.indexOf('--' + name)
+  return index === -1 ? fallback : argv[index + 1]
+}
+
+const TARGETS = {
+  omp: { candidates: [join(homedir(), '.bun', 'bin', 'omp.exe'), 'omp'], args: ['acp'] },
+  opencode: {
+    candidates: [
+      join(homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe'),
+      join(homedir(), '.bun', 'bin', 'opencode.exe'),
+      'opencode',
+    ],
+    args: ['acp'],
+  },
+}
+
+const order = option('targets', 'omp,opencode').split(',').map(item => item.trim()).filter(Boolean)
+const deep = !argv.includes('--no-deep')
+
+async function resolveTarget(name) {
+  const spec = TARGETS[name]
+  if (!spec) throw new Error('unknown target ' + name)
+  const attempts = []
+  for (const candidate of spec.candidates) {
+    let path
+    try {
+      path = candidate.includes('/') || candidate.includes('\\\\') ? candidate : await resolveExecutable(candidate)
+    } catch (error) {
+      attempts.push({ candidate, ok: false, detail: String(error) })
+      continue
+    }
+    const verdict = await verifyExecutable(path)
+    attempts.push({ candidate: path, ok: verdict.ok, detail: verdict.detail })
+    if (verdict.ok) return { path, attempts, args: spec.args }
+  }
+  throw new Error('no working executable for ' + name + ': ' + JSON.stringify(attempts))
+}
+
+async function probeOne(name, resolved) {
+  await mkdir(workspace, { recursive: true })
+  const transcript = createTranscriptStore({ maxEvents: 4000, maxEventBytes: 262144 })
+  const ctx = { workingDirectory: { defaultDirectory: workspace, get: () => workspace } }
+  const config = {
+    targets: [{ id: name, command: resolved.path, args: resolved.args, title: name, env: {} }],
+    defaultTarget: name,
+    connectTimeoutMs: 30000,
+    requestTimeoutMs: 60000,
+    dataDir: 'dsh-acpet-data',
+    probe: { defaultDepth: 'full', staleAfterMs: 3600000, deepTimeoutMs: 180000 },
+    policy: {
+      permissions: 'allow_once',
+      fs: { read: true, write: true, strictRoots: true, maxBytes: 1048576 },
+      terminal: { enabled: true, maxSessions: 2, maxBytes: 262144 },
+      elicit: 'cancel',
+    },
+    limits: { maxSessionsPerConnection: 8, maxEventsPerSession: 4000, maxEventBytes: 262144, maxTranscriptBytes: 2097152 },
+  }
+  const registry = createRegistry({ ctx, config, transcript, spawn: createNodeSpawnAdapter() })
+  const prober = createProber({ registry, transcript, config })
+  const started = Date.now()
+  try {
+    const result = await prober.probe({ target: name, depth: 'full', deep, refresh: true, cwd: workspace })
+    return { ...result, resolved: resolved.path, executableAttempts: resolved.attempts, durationMs: Date.now() - started }
+  } finally {
+    await registry.disposeAll().catch(() => {})
+  }
+}
+
+function matrixSection(result) {
+  const declared = result.capability.declared ?? {}
+  const observed = result.capability.observed ?? {}
+  const runtime = result.capability.runtime ?? {}
+  const methods = [...new Set([...Object.keys(declared), ...Object.keys(observed), ...Object.keys(runtime)])].sort()
+  return methods.map(method => {
+    const effective = (result.capability.verdicts ?? []).find(item => item.method === method)
+    const observedVerdict = observed[method]
+    const runtimeVerdict = runtime[method]
+    const quirk = result.probe.steps.find(item => item.method === method)?.quirk ?? ''
+    return {
+      method,
+      declared: declared[method]?.verdict ?? '—',
+      observed: observedVerdict ? observedVerdict.verdict + (observedVerdict.evidence?.code ? ' (' + observedVerdict.evidence.code + ')' : '') : '—',
+      runtime: runtimeVerdict?.verdict ?? '—',
+      effective: effective?.verdict ?? 'unknown',
+      source: effective?.source ?? 'none',
+      quirk,
+    }
+  })
+}
+
+function toMarkdown(document) {
+  const lines = []
+  lines.push('# ACP conformance matrix (dsh-acpet)', '')
+  lines.push('Generated by ' + '`scripts/conformance.mjs`. Each server was probed in process order on its own throwaway sessions; full depth also probes load/resume and, when deep is enabled, spends exactly one short model prompt. Nothing here is inferred from documentation.', '')
+  for (const target of document.targets) {
+    lines.push('## ' + target.target, '')
+    lines.push('| fact | value |', '| --- | --- |')
+    lines.push('| resolved executable | ' + target.resolved + ' |')
+    lines.push('| protocol version | ' + target.protocolVersion + ' |')
+    lines.push('| agent | ' + (target.agentInfo?.name ?? '?') + ' ' + (target.agentInfo?.version ?? '') + ' |')
+    lines.push('| auth methods | ' + (target.authMethods?.map(item => item.id).join(', ') || 'none') + ' |')
+    lines.push('| update kinds observed | ' + (target.probe.updateKinds.join(', ') || 'none') + ' |')
+    lines.push('| subagent announced | ' + (target.probe.subagentsExposed ? 'yes' : 'not observed') + ' |')
+    lines.push('| probe duration | ' + target.durationMs + ' ms |', '')
+    lines.push('| method | declared | observed | effective | quirk |', '| --- | --- | --- | --- | --- |')
+    for (const row of target.matrix) {
+      lines.push('| ' + '`' + row.method + '`' + ' | ' + row.declared + ' | ' + row.observed + ' | ' + row.effective + ' (' + row.source + ') | ' + (row.quirk || '—') + ' |')
+    }
+    if (target.capability.mismatches?.length) {
+      lines.push('', 'Mismatches:', '')
+      for (const mismatch of target.capability.mismatches) {
+        lines.push('- ' + '`' + mismatch.method + '`' + ': declared ' + mismatch.declared + ', observed ' + mismatch.observed)
+      }
+    }
+    if (target.probe.notes?.length) {
+      lines.push('', 'Notes:', '')
+      for (const note of target.probe.notes) lines.push('- ' + note)
+    }
+    lines.push('')
+  }
+  lines.push('## Summary', '')
+  for (const target of document.targets) {
+    const supported = target.matrix.filter(row => row.effective === 'supported').map(row => row.method)
+    const unsupported = target.matrix.filter(row => row.effective === 'unsupported').map(row => row.method)
+    lines.push('- **' + target.target + '**: supported ' + (supported.join(', ') || 'none') + '; unsupported ' + (unsupported.join(', ') || 'none'))
+  }
+  lines.push('', 'A missing subagent_update in one probe means "not observed", not "never exposed": an agent only announces children when its own work delegates.')
+  return lines.join('\n')
+}
+
+async function main() {
+  const document = { generatedAt: new Date().toISOString(), deep, targets: [] }
+  for (const name of order) {
+    process.stderr.write('probing ' + name + '…\n')
+    const resolved = await resolveTarget(name)
+    const result = await probeOne(name, resolved)
+    const entry = {
+      target: name,
+      resolved: result.resolved,
+      executableAttempts: result.executableAttempts,
+      protocolVersion: result.protocolVersion,
+      agentInfo: result.agentInfo,
+      authMethods: result.authMethods,
+      probe: result.probe,
+      durationMs: result.durationMs,
+      capability: result.capability,
+      matrix: matrixSection(result),
+    }
+    document.targets.push(entry)
+    await mkdir(reports, { recursive: true })
+    await writeFile(join(reports, 'conformance.json'), JSON.stringify(document, null, 2), 'utf8')
+    await writeFile(join(reports, 'conformance.md'), toMarkdown(document), 'utf8')
+    process.stderr.write('  ' + name + ': ' + entry.matrix.filter(row => row.effective === 'supported').length + ' supported, ' + entry.matrix.filter(row => row.effective === 'unsupported').length + ' unsupported\n')
+  }
+  const summary = document.targets.map(target => ({
+    target: target.target,
+    agentInfo: target.agentInfo,
+    protocolVersion: target.protocolVersion,
+    supported: target.matrix.filter(row => row.effective === 'supported').length,
+    unsupported: target.matrix.filter(row => row.effective === 'unsupported').length,
+    subagentsExposed: target.probe.subagentsExposed,
+    quirks: target.matrix.filter(row => row.quirk).map(row => row.method + ' ' + row.quirk),
+  }))
+  process.stdout.write(JSON.stringify({ targets: summary }, null, 2) + '\n')
+  process.exit(0)
+}
+
+main().catch(error => {
+  process.stderr.write('conformance failed: ' + (error?.stack ?? String(error)) + '\n')
+  process.exit(1)
+})

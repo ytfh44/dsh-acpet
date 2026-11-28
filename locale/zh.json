@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ACP Agent 接入",
+    "description": "在 DSH 里操作外部 ACP 编码 Agent：连接、发 prompt、取消、查看它暴露的子会话，并探测每个服务端真正实现了什么。Agent 列表与探测策略在「插件 → dsh-acpet → 配置」中编辑，Cordis 始终是唯一事实源。"
+  }
+}

@@ -1,0 +1,188 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+/**
+ * Load the Client bundle once. It registers its factory on a `window` shim, and
+ * ESM caches the module, so every test reuses the same registration.
+ */
+async function loadSpec() {
+  if (!globalThis.window?.__ModuleLoader__?.__spec) {
+    const spec = { value: null }
+    globalThis.window = { __ModuleLoader__: { load(value) { spec.value = value } } }
+    await import('../../client.js')
+    globalThis.window.__ModuleLoader__.__spec = spec.value
+  }
+  return globalThis.window.__ModuleLoader__.__spec
+}
+
+/** Minimal React surface: components are invoked directly so a tree comes out. */
+function fakeReact() {
+  const React = {
+    Fragment: 'fragment',
+    createElement(type, props, ...children) {
+      // React hands children to a component through `props.children`; a fake
+      // that drops them silently loses whole subtrees (and every input).
+      const bag = { ...(props ?? {}) }
+      if (children.length === 1) bag.children = children[0]
+      else if (children.length > 1) bag.children = children
+      return typeof type === 'function' ? type(bag) : { type, props: bag, children }
+    },
+    useCallback: fn => fn,
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+    useRef: initial => ({ current: initial }),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  }
+  return React
+}
+
+/** Collect every host element of one tag. */
+function collect(node, tag, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (Array.isArray(node)) {
+    for (const item of node) collect(item, tag, out)
+    return out
+  }
+  if (typeof node !== 'object') return out
+  if (node.type === tag) out.push(node)
+  for (const child of node.children ?? []) collect(child, tag, out)
+  return out
+}
+
+/** Collect elements by a predicate over their props. */
+function where(node, predicate, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (Array.isArray(node)) {
+    for (const item of node) where(item, predicate, out)
+    return out
+  }
+  if (typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  for (const child of node.children ?? []) where(child, predicate, out)
+  return out
+}
+
+/** Every text node, flattened. */
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (typeof node !== 'object') return String(node)
+  return (node.children ?? []).map(textOf).join('')
+}
+
+function snapshot(overrides = {}) {
+  return {
+    status: 'ready',
+    value: {
+      targets: [
+        { id: 'omp', title: 'oh-my-pi', command: 'omp', args: ['--acp', '--verbose flag'], candidates: ['C:/bin/omp.exe'], env: {} },
+      ],
+      defaultTarget: 'omp',
+      promptWaitMs: 120000,
+      maxPromptWaitMs: 1800000,
+      probe: { autoProbe: true, autoProbeDepth: 'shallow', defaultDepth: 'shallow', hintOnError: true },
+    },
+    base: {},
+    user: {},
+    revision: 4,
+    writable: true,
+    ...overrides,
+  }
+}
+
+async function renderPage(props) {
+  const spec = await loadSpec()
+  const plugin = spec.factory(name => {
+    if (name === 'react') return fakeReact()
+    throw new Error('the client bundle requires an unexpected module: ' + name)
+  })
+  let Component = null
+  plugin.apply({
+    effect: run => { run(); return () => {} },
+    locale: { register: () => () => {}, bind: () => key => '«' + key + '»' },
+    configForms: { get: () => null, whileServed: (_namespaces, register) => register(new Set()) },
+    slots: {
+      inject: (_name, register) => register(),
+      register: (_options, component) => { Component = component; return () => {} },
+    },
+  })
+  assert.equal(typeof Component, 'function', 'the client half must register a component')
+  return Component(props)
+}
+
+const t = key => '«' + key + '»'
+
+/** The `configForms.get()` controller shape our own registration injects. */
+function controller(state, mutate = async () => true) {
+  return { getSnapshot: () => state, subscribe: () => () => {}, mutate, set: async () => true, unset: async () => true }
+}
+
+// The production shape is the controller: `apply` injects `configForms.get(id)`,
+// and reading only `{ state }` there is exactly how the page went empty once.
+test('the page renders the same controls when handed the controller shape', async () => {
+  const page = await renderPage({ view: 'page', configForm: controller(snapshot()), t })
+  assert.equal(collect(page, 'section').length, 4)
+  assert.ok(collect(page, 'input').length >= 5)
+  assert.equal(collect(page, 'select').length, 3)
+})
+
+test('both form shapes report the same agent values', async () => {
+  const fromPair = await renderPage({ view: 'page', configForm: { state: snapshot(), mutate: async () => true }, t })
+  const fromController = await renderPage({ view: 'page', configForm: controller(snapshot()), t })
+  assert.equal(textOf(fromPair), textOf(fromController))
+})
+
+test('the config page renders every control, not just its action row', async () => {
+  const page = await renderPage({ view: 'page', configForm: { state: snapshot(), mutate: async () => true }, t })
+  const sections = collect(page, 'section')
+  assert.equal(sections.length, 4, 'agents, default, probe and wait sections')
+  assert.deepEqual(sections.map(section => section.props['data-dsh-acpet-section']), ['agents', 'default', 'probe', 'wait'])
+  assert.ok(collect(page, 'input').length >= 5, 'text and number inputs')
+  assert.equal(collect(page, 'textarea').length, 1, 'candidates editor')
+  assert.equal(collect(page, 'select').length, 3, 'default agent and the two depth selects')
+  assert.equal(where(page, node => node.props.role === 'switch').length, 2, 'the two toggles')
+  assert.equal(collect(page, 'button').length >= 5, true, 'add agent plus the action row')
+})
+
+test('the page shows the configured agent and its values', async () => {
+  const page = await renderPage({ view: 'page', configForm: { state: snapshot(), mutate: async () => true }, t })
+  const text = textOf(page)
+  assert.match(text, /omp/)
+  const inputs = collect(page, 'input')
+  const values = inputs.map(input => input.props.value)
+  assert.ok(values.includes('omp'), 'agent id is bound')
+  assert.ok(values.includes('120000'), 'prompt wait is bound')
+  assert.ok(collect(page, 'textarea')[0].props.value.includes('C:/bin/omp.exe'), 'candidates are bound line by line')
+})
+
+test('a target with no form still renders a readable notice', async () => {
+  const page = await renderPage({ view: 'page', t })
+  assert.match(textOf(page), /«noForm»/)
+})
+
+test('the summary view is a one-liner, not the form', async () => {
+  const page = await renderPage({ view: 'summary', configForm: { state: snapshot(), mutate: async () => true }, t })
+  assert.equal(collect(page, 'section').length, 0)
+  assert.equal(collect(page, 'input').length, 0)
+  assert.equal(page.type, 'span')
+})
+
+test('an unavailable namespace explains itself instead of rendering an empty form', async () => {
+  const page = await renderPage({
+    view: 'page',
+    configForm: { state: snapshot({ status: 'unavailable', value: undefined }), mutate: async () => true },
+    t,
+  })
+  assert.match(textOf(page), /«unavailable»/)
+  assert.equal(collect(page, 'input').length, 0)
+})
+
+test('a read-only host disables every control', async () => {
+  const page = await renderPage({ view: 'page', configForm: { state: snapshot({ writable: false }), mutate: async () => true }, t })
+  assert.match(textOf(page), /«readOnly»/)
+  const inputs = collect(page, 'input')
+  assert.equal(inputs.length > 0, true)
+  assert.equal(inputs.every(input => input.props.disabled === true), true)
+  const selects = collect(page, 'select')
+  assert.equal(selects.every(select => select.props.disabled === true), true)
+})

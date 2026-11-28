@@ -1,0 +1,7 @@
+# Normalize text files in the repository; keep working copies native.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.gif binary
+*.ico binary

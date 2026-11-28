@@ -1,0 +1,53 @@
+# dsh-acpet: an ACP (Agent Client Protocol v1) client as a DSH plugin.
+# Every model-facing operation lives under the acp_* tool prefix; capability
+# discovery is acp_probe. Targets are external ACP servers launched over stdio.
+#
+# This file is the bundle's default layer. Fields marked `.volatile()` in
+# index.js are also editable in Plugins → dsh-acpet → 配置; a save writes the
+# active profile's cordis.patch.yml (override layer), never this file.
+# dataDir is relative to $DSH_HOME (an absolute path wins): the capability
+# cache is profile-scoped because findings describe a build, not a workspace.
+- insert:
+    - id: dsh-acpet
+      name: dsh-acpet
+      config:
+        # `targets` is intentionally left out: an empty list falls back to the
+        # built-in `omp` / `opencode` definitions in host/targets.js, whose
+        # fallback candidates are derived from the current user's home. Add or
+        # remove agents in Plugins → dsh-acpet → Configure, or list them here.
+        defaultTarget: omp
+        connectTimeoutMs: 20000
+        requestTimeoutMs: 60000
+        promptWaitMs: 120000
+        maxPromptWaitMs: 1800000
+        probe:
+          defaultDepth: shallow
+          staleAfterMs: 604800000
+          cache: true
+          # Startup self-probe: shallow, sequential, cache-respecting, abortable.
+          # Set autoProbe false to skip it; agents can always run acp_probe.
+          autoProbe: true
+          autoProbeDepth: shallow
+          autoProbeDelayMs: 4000
+          # Append the "refresh with acp_probe" recommendation to capability errors.
+          hintOnError: true
+        policy:
+          permissions: allow_once
+          fs:
+            read: true
+            write: true
+            strictRoots: true
+            maxBytes: 1048576
+          terminal:
+            enabled: true
+            maxSessions: 4
+            maxBytes: 262144
+            timeoutMs: 600000
+          elicit: cancel
+        limits:
+          maxSessionsPerConnection: 32
+          maxEventsPerSession: 4000
+          maxEventBytes: 262144
+          maxTranscriptBytes: 2097152
+        jobs:
+          enabled: true

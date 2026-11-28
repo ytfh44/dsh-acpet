@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ACP agents",
+    "description": "Operate external ACP coding agents from DSH — connect, prompt, cancel, inspect their subagents, and probe what each server really implements. Configure the agent list and probe policy at Plugins → dsh-acpet → configure; Cordis remains the single source of truth."
+  }
+}
