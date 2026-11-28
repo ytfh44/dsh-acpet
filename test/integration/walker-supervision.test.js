@@ -51,7 +51,7 @@ async function harness() {
   })
   await service.init()
   const agent = { session: { id: 'session-owner', header: { cwd: CWD } } }
-  return { service, pages, agent, cleanup: async () => { await service.dispose(); await rm(workspace, { recursive: true, force: true }) } }
+  return { service, pages, agent, registry, cleanup: async () => { await service.dispose(); await rm(workspace, { recursive: true, force: true }) } }
 }
 
 test('heel is per session and survives a reload', async () => {
@@ -132,4 +132,29 @@ test('a walker can be notified only while it is live', async () => {
   assert.deepEqual(calls[0], [{ type: 'text', text: 'idle: 61 minutes' }])
   live = null
   assert.equal(await walkers.notify('session-walker-1', 'again'), false)
+})
+
+test('a transcript reference is verified instead of trusted', async () => {
+  const h = await harness()
+  const dog = await h.service.start(h.agent, { target: 'mock', name: 'refdog' })
+  await h.service.noteSession(dog.name, 'sess-1')
+  h.pages.set('sess-1', [{ seq: 5, kind: 'agent_message_chunk', payload: { text: 'OK' } }])
+  assert.deepEqual(await h.service.dogEvent(dog.name, 'sess-1', 5), { found: true, kind: 'agent_message_chunk' })
+  assert.deepEqual(await h.service.dogEvent(dog.name, 'sess-1', 6), { found: false, kind: null })
+  assert.deepEqual(await h.service.dogEvent('nope', 'sess-1', 5), { found: false, kind: null })
+  await h.cleanup()
+})
+
+test('dogRuns exposes completed turns for the unmet signal', async () => {
+  const h = await harness()
+  const dog = await h.service.start(h.agent, { target: 'mock', name: 'runner' })
+  await h.service.noteSession(dog.name, 'sess-1')
+  h.registry.connections[0].runs = new Map([
+    ['run-1', { runId: 'run-1', sessionId: 'sess-1', state: 'completed', stopReason: 'end_turn', endedAt: 1_700_000_000_000 }],
+    ['run-2', { runId: 'run-2', sessionId: 'other', state: 'completed', stopReason: 'end_turn', endedAt: 1 }],
+  ])
+  const listed = await h.service.dogRuns(dog.name)
+  assert.deepEqual(listed.map(run => run.runId), ['run-1'], "only this dog's sessions count")
+  assert.equal(listed[0].stopReason, 'end_turn')
+  await h.cleanup()
 })

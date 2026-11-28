@@ -187,10 +187,20 @@ export function apply(ctx, config = {}) {
       const violation = Array.isArray(poll.events)
         ? poll.events.filter(event => event.kind === 'tool_call').map(event => judgeToolCall(event.payload ?? {}, record.scope ?? { paths: [], allowCommands: null })).find(item => item.outside)
         : null
+      const runs = await service.dogRuns(record.dog).catch(() => [])
+      const evidenceAt = record.verdict?.at ?? 0
+      const unmetRun = runs.find(run =>
+        run.state === 'completed'
+        && run.stopReason !== 'cancelled'
+        && run.endedAt !== null
+        && run.endedAt > evidenceAt
+        && Date.now() - run.endedAt > 120000)
       const verdict = evaluateSignals({
         now: Date.now(),
         lastEventAt: state.lastEventAt || record.startedAt,
         idleMinutes: limits.walkIdleMinutes,
+        turnEnded: Boolean(unmetRun),
+        evidenceOk: record.verdict?.ok === true,
         outOfScope: Boolean(violation),
         stalledRounds: state.stalledRounds,
         stallRounds: limits.walkStallRounds,
@@ -341,7 +351,20 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
     objective: { type: 'string', maxLength: 16384 },
     resumeFrom: { type: 'string', maxLength: 128, allowEmpty: false },
     enabled: { type: 'boolean' },
-    evidence: { type: 'string', maxLength: 65536 },
+    evidence: {
+      oneOf: [
+        { type: 'string', maxLength: 65536 },
+        {
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', maxLength: 256 },
+            seq: { type: 'integer', min: 1 },
+          },
+          required: ['sessionId', 'seq'],
+          additionalProperties: false,
+        },
+      ],
+    },
     done: { type: 'boolean' },
     scope: {
       type: 'object',
@@ -477,9 +500,22 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
             const dogName = requireDog(args, 'report')
             const childId = walkers.childForDog(dogName)
             if (childId === null) throw new AcpError(ACP_ERROR.INVALID_REQUEST, dogName + ' has no walker to report for')
-            const verdict = inspectEvidence(args.evidence)
+            const raw = args.evidence
+            let verdict
+            if (raw !== null && typeof raw === 'object') {
+              // A reference is checked against the dog's own transcript, so a
+              // walker cannot satisfy the gate by formatting text.
+              const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : null
+              const seq = Number(raw.seq)
+              const found = sessionId !== null && Number.isFinite(seq) && seq > 0
+                ? await service.dogEvent(dogName, sessionId, seq)
+                : { found: false, kind: null }
+              verdict = { ok: found.found, kinds: found.found ? ['ref:' + (found.kind ?? 'event')] : [], matched: [] }
+            } else {
+              verdict = inspectEvidence(raw)
+            }
             if (args.done === true && !verdict.ok) {
-              throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'no reproducible evidence: command output, test result, or diff is required before done', { kinds: verdict.kinds })
+              throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'no reproducible evidence: pass a transcript reference { sessionId, seq } or textual command/test/diff output before done', { kinds: verdict.kinds })
             }
             walkers.setVerdict(childId, { ok: verdict.ok, kinds: verdict.kinds, done: args.done === true })
             result.evidence = { ok: verdict.ok, kinds: verdict.kinds, done: args.done === true }

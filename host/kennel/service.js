@@ -267,6 +267,55 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
       return walkerOf.get(String(name)) ?? null
     },
 
+    /**
+     * Look up one transcript event for a dog (used to verify evidence refs).
+     * @param {string} name - dog name.
+     * @param {string} sessionId - ACP session id.
+     * @param {number} seq - event sequence.
+     * @returns {{found: boolean, kind: string|null}} whether the event exists.
+     */
+    async dogEvent(name, sessionId, seq) {
+      await ensureLoaded()
+      const dog = dogs.get(String(name)) ?? null
+      if (dog === null) return { found: false, kind: null }
+      const transcript = live.get(dog.name)?.connection?.transcript ?? null
+      if (transcript === null || dog.state !== DOG_STATE.RUNNING) return { found: false, kind: null }
+      try {
+        const page = transcript.events(String(sessionId), { since: Math.max(0, Number(seq) - 1), limit: 1 })
+        const event = page.events?.[0] ?? null
+        return event && Number(event.seq) === Number(seq)
+          ? { found: true, kind: typeof event.kind === 'string' ? event.kind : null }
+          : { found: false, kind: null }
+      } catch {
+        return { found: false, kind: null }
+      }
+    },
+
+    /**
+     * Runs the dog's connection has seen (for the "turn ended, nothing shown"
+     * signal). ACP reports turn completion only as the prompt response, so this
+     * is the one place that fact exists.
+     * @param {string} name - dog name.
+     * @returns {Promise<Array<{runId: string, sessionId: string, state: string, stopReason: string|null, endedAt: number|null}>>}
+     */
+    async dogRuns(name) {
+      await ensureLoaded()
+      const dog = dogs.get(String(name)) ?? null
+      if (dog === null) return []
+      const connection = live.get(dog.name)?.connection ?? null
+      const runs = connection?.runs
+      if (!runs || typeof runs.values !== 'function') return []
+      return [...runs.values()]
+        .filter(run => dog.acpSessionIds.includes(run.sessionId))
+        .map(run => ({
+          runId: run.runId,
+          sessionId: run.sessionId,
+          state: run.state,
+          stopReason: run.stopReason ?? null,
+          endedAt: run.endedAt ?? null,
+        }))
+    },
+
     /** Stop a dog on the component's own authority (walker ended, no caller). */
     async stopForSystem(name, reason = 'walker-ended') {
       await ensureLoaded()
