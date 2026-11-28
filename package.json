@@ -35,6 +35,7 @@
     "cordis.patch.yml",
     "host/*.js",
     "host/kennel/*.js",
+    "host/walker/*.js",
     "locale/*.json",
     "icon.svg",
     "README.md",
