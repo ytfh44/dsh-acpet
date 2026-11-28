@@ -129,3 +129,6 @@
 
 41. 「turn 已结束但无证据」是服务端唯一能自己判定的完成类信号：ACP 只在 `session/prompt` 的**响应**里给 stopReason，所以 kennel 从连接自己的 `runs` 表取已完成回合（`dogRuns`），当某回合结束超过 2 分钟且晚于最近一次 `report` 证据时触发；其余完成判断仍归 walker。
 42. 证据可以用**可核对的引用**：`report { evidence: { sessionId, seq } }` 会到狗自己的 transcript 里查这条事件（`dogEvent`），查到才算数；文本形状（命令/测试/差异）仍接受，但只是形式匹配，可被排版骗取——引用才是不可伪造的一类。
+
+41. 「turn 已结束但无证据」是服务端唯一能自己判定的完成类信号：ACP 只在 `session/prompt` 的**响应**里给 stopReason，所以 kennel 从连接自己的 `runs` 表取已完成回合（`dogRuns`），当某回合结束超过 2 分钟且晚于最近一次 `report` 证据时触发；其余完成判断仍归 walker。
+42. 证据可以用**可核对的引用**：`report { evidence: { sessionId, seq } }` 会到狗自己的 transcript 里查这条事件（`dogEvent`），查到才算数；文本形状（命令/测试/差异）仍接受，但只是形式匹配，可被排版骗取——引用才是不可伪造的一类。
