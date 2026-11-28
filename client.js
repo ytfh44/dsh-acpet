@@ -983,6 +983,155 @@ window.__ModuleLoader__.load({
       return h('span', null, t('title'))
     }
 
+    // ------------------------------------------------------- kennel settings --
+
+    const KENNEL_ENTRY = 'dsh-acpet-kennel'
+    const KENNEL_ROW_KEY = 'dsh-acpet#dsh-acpet-kennel'
+
+    const kennelZh = {
+      'title': '犬舍设置',
+      'subtitle': '这些值属于 Kennel 组件自己的 Cordis 条目，保存后立即生效；未改动的字段保持继承。',
+      'sectionLimits': '容量',
+      'maxRunningPerSession': '每会话最多运行',
+      'maxRunningGlobal': '全局最多运行',
+      'limitsHint': '超限时拒绝新狗，并列出可以停的候选。',
+      'sectionBehaviour': '行为',
+      'allowAdopt': '允许认领',
+      'allowAdoptHint': '允许本会话认领同工作区其它会话停下的狗。',
+      'stopGraceMs': '停止宽限（毫秒）',
+      'stopGraceHint': 'cancel 之后等这么久，仍未退出则强杀。',
+      'boardRefreshMs': '看板刷新（毫秒）',
+      'boardRefreshHint': '服务端推送的去抖与首帧节奏；轮询已不再使用。',
+      'stateFile': '状态文件',
+      'stateFileHint': '只读：按 profile 分开存放，路径由 $DSH_HOME 与插件 dataDir 决定。',
+      'save': '保存',
+      'saving': '保存中…',
+      'discard': '放弃更改',
+      'saved': '已保存',
+      'unsaved': '未保存',
+      'readOnly': '当前部署的配置为只读。',
+      'unavailable': '这个 profile 还没有为犬舍提供配置命名空间。',
+      'saveRejected': '宿主拒绝了这次保存；你的编辑仍保留。',
+      'errorNumber': '“{field}”必须是非负整数。',
+    }
+    const kennelEn = {
+      'title': 'Kennel settings',
+      'subtitle': 'These values belong to the Kennel component’s own Cordis entry; saving applies them immediately and untouched fields stay inherited.',
+      'sectionLimits': 'Capacity',
+      'maxRunningPerSession': 'Max running per session',
+      'maxRunningGlobal': 'Max running overall',
+      'limitsHint': 'Over the limit a new dog is refused with the candidates that could be stopped.',
+      'sectionBehaviour': 'Behaviour',
+      'allowAdopt': 'Allow adoption',
+      'allowAdoptHint': 'Lets this session adopt stopped dogs left by other sessions in the same workspace.',
+      'stopGraceMs': 'Stop grace (ms)',
+      'stopGraceHint': 'How long to wait after cancel before the process is killed.',
+      'boardRefreshMs': 'Board refresh (ms)',
+      'boardRefreshHint': 'Server-side debounce and first-frame pacing; the board no longer polls.',
+      'stateFile': 'State file',
+      'stateFileHint': 'Read-only: one document per profile, located from $DSH_HOME and the plugin dataDir.',
+      'save': 'Save',
+      'saving': 'Saving…',
+      'discard': 'Discard changes',
+      'saved': 'Saved',
+      'unsaved': 'Unsaved',
+      'readOnly': 'Configuration is read-only here.',
+      'unavailable': 'This profile serves no configuration namespace for the kennel yet.',
+      'saveRejected': 'The host rejected this save; your edits are kept.',
+      'errorNumber': '"{field}" must be a non-negative whole number.',
+    }
+
+    const KENNEL_FIELDS = ['maxRunningPerSession', 'maxRunningGlobal', 'stopGraceMs', 'boardRefreshMs']
+    const KENNEL_NS = 'dsh-acpet.kennel'
+
+    function toKennelDraft(value) {
+      const source = value ?? {}
+      return {
+        maxRunningPerSession: String(source.maxRunningPerSession ?? 8),
+        maxRunningGlobal: String(source.maxRunningGlobal ?? 16),
+        stopGraceMs: String(source.stopGraceMs ?? 15000),
+        boardRefreshMs: String(source.boardRefreshMs ?? 1500),
+        allowAdopt: source.allowAdopt !== false,
+      }
+    }
+
+    function KennelPanel(props) {
+      const form = props.configForm
+      const t = props.t
+      const snapshot = useConfigForm(form)
+      const value = snapshot?.value
+      const [draft, setDraft] = React.useState(() => toKennelDraft(value))
+      const [dirty, setDirty] = React.useState(false)
+      const [saving, setSaving] = React.useState(false)
+      const [failed, setFailed] = React.useState(null)
+      const source = React.useRef(null)
+      React.useEffect(() => {
+        if (dirty || !value || source.current === value) return
+        source.current = value
+        setDraft(toKennelDraft(value))
+      }, [value, dirty])
+      if (!snapshot) return h('p', { style: styles.notice }, t('unavailable'))
+      if (snapshot.status === 'unavailable') return h('p', { style: styles.notice }, t('unavailable'))
+      const writable = snapshot.writable !== false
+      const disabled = !writable || saving
+      const numbers = KENNEL_FIELDS.map(field => [field, draft[field]]).filter(([, text]) => !/^\d+$/.test(String(text)))
+      const buildOps = () => {
+        const ops = []
+        for (const field of KENNEL_FIELDS) {
+          const next = Number(draft[field])
+          if (next !== value?.[field]) ops.push({ op: 'set', path: [field], value: next })
+        }
+        if (draft.allowAdopt !== (value?.allowAdopt !== false)) ops.push({ op: 'set', path: ['allowAdopt'], value: draft.allowAdopt })
+        return ops
+      }
+      const ops = buildOps()
+      const canSave = dirty && ops.length > 0 && numbers.length === 0 && !disabled
+      const edit = patch => { setDraft(previous => Object.assign({}, previous, patch)); setDirty(true); setFailed(null) }
+      const save = async () => {
+        if (!canSave) return
+        setSaving(true)
+        setFailed(null)
+        try {
+          const accepted = await form.mutate(ops, snapshot.revision)
+          if (accepted) setDirty(false)
+          else setFailed(t('saveRejected'))
+        } catch (error) {
+          setFailed(String(error?.message ?? error))
+        } finally { setSaving(false) }
+      }
+      const discard = () => { setDraft(toKennelDraft(value)); setDirty(false); setFailed(null) }
+      return h('div', { style: styles.root },
+        h('div', { style: styles.header },
+          h('div', { style: styles.title }, t('title'), dirty ? h('span', { style: styles.unsaved }, t('unsaved')) : null),
+          h('p', { style: styles.subtitle }, t('subtitle'))),
+        writable ? null : h('p', { style: styles.notice }, t('readOnly')),
+        h('section', { style: styles.section, 'data-dsh-acpet-section': 'limits' },
+          h('div', { style: styles.sectionHead }, h('span', { style: styles.sectionTitle }, t('sectionLimits'))),
+          h('p', { style: styles.sectionHint }, t('limitsHint')),
+          h('div', { style: styles.grid2 },
+            h(Field, { label: t('maxRunningPerSession') },
+              h('input', { style: styles.input, type: 'number', min: 1, step: 1, value: draft.maxRunningPerSession, disabled, onChange: event => edit({ maxRunningPerSession: event.target.value }) })),
+            h(Field, { label: t('maxRunningGlobal') },
+              h('input', { style: styles.input, type: 'number', min: 1, step: 1, value: draft.maxRunningGlobal, disabled, onChange: event => edit({ maxRunningGlobal: event.target.value }) })))),
+        h('section', { style: styles.section, 'data-dsh-acpet-section': 'behaviour' },
+          h('div', { style: styles.sectionHead }, h('span', { style: styles.sectionTitle }, t('sectionBehaviour'))),
+          h(ToggleRow, { title: t('allowAdopt'), hint: t('allowAdoptHint'), checked: draft.allowAdopt, disabled, onChange: next => edit({ allowAdopt: next }) }),
+          h('div', { style: withStyle(styles.grid2, styles.rowDivider, { paddingTop: 10 }) },
+            h(Field, { label: t('stopGraceMs'), hint: t('stopGraceHint') },
+              h('input', { style: styles.input, type: 'number', min: 0, step: 1000, value: draft.stopGraceMs, disabled, onChange: event => edit({ stopGraceMs: event.target.value }) })),
+            h(Field, { label: t('boardRefreshMs'), hint: t('boardRefreshHint') },
+              h('input', { style: styles.input, type: 'number', min: 200, step: 100, value: draft.boardRefreshMs, disabled, onChange: event => edit({ boardRefreshMs: event.target.value }) })))),
+        h('section', { style: styles.section },
+          h('div', { style: styles.sectionHead }, h('span', { style: styles.sectionTitle }, t('stateFile'))),
+          h('p', { style: styles.sectionHint }, t('stateFileHint'))),
+        h('div', { style: styles.actions },
+          failed ? h('p', { style: styles.failed, role: 'status' }, failed)
+            : numbers.length > 0 && dirty ? h('p', { style: styles.failed, role: 'status' }, t('errorNumber', { field: numbers[0][0] }))
+              : null,
+          h('button', { type: 'button', style: styles.button, disabled: !dirty || disabled, onClick: discard }, t('discard')),
+          h('button', { type: 'button', style: styles.buttonPrimary, disabled: !canSave, onClick: save }, saving ? t('saving') : t('save'))))
+    }
+
     return {
       inject: ['slots', 'locale', 'configForms'],
       apply(ctx) {
@@ -998,6 +1147,17 @@ window.__ModuleLoader__.load({
             locale: NS,
             inject: () => ({ configForm, t }),
           }, Entry))), 'dsh-acpet:config-page')
+
+        ctx.effect(() => ctx.locale.register(KENNEL_NS, { zh: kennelZh, en: kennelEn }), 'dsh-acpet:kennel-locale')
+        const kennelForm = ctx.configForms.get(KENNEL_ENTRY)
+        const kt = ctx.locale.bind(KENNEL_NS)
+        ctx.effect(() => ctx.configForms.whileServed([KENNEL_ENTRY], () =>
+          ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+            name: 'plugins.row.config',
+            key: KENNEL_ROW_KEY,
+            locale: KENNEL_NS,
+            inject: () => ({ configForm: kennelForm, t: kt }),
+          }, KennelPanel))), 'dsh-acpet:kennel-config-page')
 
         // The kennel tab exists in this bundle even when the kennel row is off;
         // it reports that state instead of pretending to be missing.
