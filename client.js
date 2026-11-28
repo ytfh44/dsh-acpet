@@ -1176,6 +1176,10 @@ window.__ModuleLoader__.load({
       'boardRefreshHint': '服务端推送的去抖与首帧节奏；轮询已不再使用。',
       'stateFile': '状态文件',
       'stateFileHint': '只读：按 profile 分开存放，路径由 $DSH_HOME 与插件 dataDir 决定。',
+      'summary': '容量 {perSession}/{global} · 认领 {adopt} · 宽限 {grace}ms',
+      'summaryEmpty': '未配置（使用默认值）',
+      'on': '开',
+      'off': '关',
       'save': '保存',
       'saving': '保存中…',
       'discard': '放弃更改',
@@ -1202,6 +1206,10 @@ window.__ModuleLoader__.load({
       'boardRefreshHint': 'Server-side debounce and first-frame pacing; the board no longer polls.',
       'stateFile': 'State file',
       'stateFileHint': 'Read-only: one document per profile, located from $DSH_HOME and the plugin dataDir.',
+      'summary': 'Capacity {perSession}/{global} · adoption {adopt} · grace {grace}ms',
+      'summaryEmpty': 'Not configured (defaults apply)',
+      'on': 'on',
+      'off': 'off',
       'save': 'Save',
       'saving': 'Saving…',
       'discard': 'Discard changes',
@@ -1242,6 +1250,18 @@ window.__ModuleLoader__.load({
         source.current = value
         setDraft(toKennelDraft(value))
       }, [value, dirty])
+      if (props.view === 'summary') {
+        // The host renders this same component as the plugins-list summary row;
+        // returning the form there is what made the kennel settings look doubled.
+        const current = snapshot?.value
+        if (!current) return h('span', null, t('summaryEmpty'))
+        return h('span', null, t('summary', {
+          perSession: current.maxRunningPerSession ?? 8,
+          global: current.maxRunningGlobal ?? 16,
+          adopt: current.allowAdopt === false ? t('off') : t('on'),
+          grace: current.stopGraceMs ?? 15000,
+        }))
+      }
       if (!snapshot) return h('p', { style: styles.notice }, t('unavailable'))
       if (snapshot.status === 'unavailable') return h('p', { style: styles.notice }, t('unavailable'))
       const writable = snapshot.writable !== false

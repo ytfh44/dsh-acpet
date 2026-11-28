@@ -163,6 +163,29 @@ test('the heel switch binds to the model menu, beside the shipped team switch', 
   assert.deepEqual(heel.options.inject('session-x'), { sessionId: 'session-x' })
 })
 
+// The host renders `plugins.row.config` twice with the same component: once as
+// the plugins-list summary and once as the entry page. Rendering the form in
+// the summary is what made the kennel settings look duplicated.
+test('the kennel settings render a summary row, not a second copy of the form', async () => {
+  const { registrations } = await mountClient()
+  const page = registrations.find(item => item.options.name === 'plugins.row.config' && item.options.key === 'dsh-acpet#dsh-acpet-kennel')
+  assert.ok(page, 'the kennel row must register its settings page')
+  const state = {
+    status: 'ready',
+    value: { maxRunningPerSession: 9, maxRunningGlobal: 20, allowAdopt: true, stopGraceMs: 15000, boardRefreshMs: 1500 },
+    writable: true,
+    revision: 1,
+  }
+  const summary = page.component({ view: 'summary', configForm: controller(state), t })
+  assert.equal(collect(summary, 'section').length, 0, 'the list row must not render the form')
+  assert.equal(collect(summary, 'input').length, 0, 'no editable controls in the summary')
+  assert.match(textOf(summary), /«summary»/)
+
+  const full = page.component({ view: 'page', configForm: controller(state), t })
+  assert.equal(collect(full, 'section').length, 3, 'limits, behaviour and the state-file note')
+  assert.ok(collect(full, 'input').length >= 4, 'the page still carries its controls')
+})
+
 const t = key => '«' + key + '»'
 
 /** The `configForms.get()` controller shape our own registration injects. */
