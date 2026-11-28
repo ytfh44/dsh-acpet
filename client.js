@@ -1030,7 +1030,132 @@ window.__ModuleLoader__.load({
       return h('span', null, t('title'))
     }
 
-    // ------------------------------------------------------- kennel settings --
+    // ------------------------------------------------------ heel menu switch --
+    // Same slot, same primitives and the same row shape as the shipped
+    // "Enable agent teamwork" switch in the model / reasoning menu.
+
+    const HEEL_NS = 'dsh-acpet.heel'
+    const heelZh = {
+      'mode.label': '启用随行（Heel）',
+      'mode.infoLabel': '关于随行（Heel）',
+      'mode.description': '本会话派生的狗必须由 Walker 随行：由它推着狗干活、按规则干预，并在越界时叫停。会增加一份子代理的 token 开销。',
+      'mode.failed': '无法确认随行开关已保存，请重试：{message}',
+    }
+    const heelEn = {
+      'mode.label': 'Enable heel',
+      'mode.infoLabel': 'About heel',
+      'mode.description': 'Dogs spawned by this session must have a Walker alongside: it drives the dog, intervenes on the rules, and stops it when it goes out of scope. Costs one extra subagent per dog.',
+      'mode.failed': 'Could not confirm the heel switch was saved. Try again: {message}',
+    }
+
+    const HEEL_PATH = '/acpet/kennel/heel'
+
+    const heelStyles = {
+      row: {
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16,
+        minHeight: 34, padding: '0 8px', borderRadius: 'var(--dsw-radius-md)',
+        color: 'var(--dsw-alias-label-primary)', fontSize: 13, lineHeight: '20px', position: 'relative',
+      },
+      label: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 },
+      infoButton: { width: 20, height: 20, padding: 0, color: 'var(--dsw-alias-label-caption)', flex: 'none', zIndex: 1 },
+    }
+
+    async function readHeel(sessionId) {
+      const response = await fetch(HEEL_PATH + '?session=' + encodeURIComponent(sessionId), { credentials: 'same-origin' })
+      if (!response.ok) throw new Error('heel state unavailable (' + response.status + ')')
+      const body = await response.json()
+      return body.heel === true
+    }
+
+    async function writeHeel(sessionId, enabled) {
+      const response = await fetch(HEEL_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, enabled }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.error ?? 'heel state not saved (' + response.status + ')')
+      return body.heel === true
+    }
+
+    /** A minimal switch that keeps the shape of the shipped one when primitives are absent. */
+    function FallbackSwitch({ checked, disabled, label, onChange }) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked === true,
+        'aria-label': label,
+        disabled,
+        onClick: () => onChange(!checked),
+        style: {
+          width: 32, height: 18, borderRadius: 9, flex: 'none', cursor: disabled ? 'not-allowed' : 'pointer',
+          border: 'none', padding: 2, display: 'inline-flex', alignItems: 'center',
+          justifyContent: checked ? 'flex-end' : 'flex-start',
+          background: checked ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-interactive-bg-hover)',
+          opacity: disabled ? 0.5 : 1,
+        },
+      }, h('span', {
+        style: { width: 14, height: 14, borderRadius: 7, background: '#fff', display: 'block' },
+      }))
+    }
+
+    function HeelToggle(props) {
+      const t = props.t
+      const sessionId = props.sessionId
+      const addressedChild = props.useSession?.(snapshot => snapshot?.subagent !== null && snapshot?.subagent !== undefined) ?? false
+      const listedChild = props.useSessions?.(state => state?.byId?.[sessionId]?.origin === 'subagent') ?? false
+      const [heel, setHeel] = React.useState(null)
+      const [pending, setPending] = React.useState(false)
+      React.useEffect(() => {
+        let alive = true
+        if (!sessionId) return () => { alive = false }
+        readHeel(sessionId).then(value => { if (alive) setHeel(value) }, () => { if (alive) setHeel(null) })
+        return () => { alive = false }
+      }, [sessionId])
+      if (addressedChild || listedChild) return null
+      if (heel === null) return null
+      const select = enabled => {
+        setPending(true)
+        void writeHeel(sessionId, enabled).then(value => { setHeel(value) }, error => {
+          props.reportFailure?.(t('mode.failed', { message: error instanceof Error ? error.message : String(error) }))
+        }).finally(() => setPending(false))
+      }
+      const primitives = primitivesOf()
+      const info = h(primitives?.Tooltip ?? 'span', primitives ? {
+        label: t('mode.description'), side: 'top', delayMs: 300, maxWidth: 300, portal: true, openOnClick: true,
+      } : { title: t('mode.description') },
+      primitives
+        ? h(primitives.Button, { variant: 'ghost', size: 'sm', style: heelStyles.infoButton, 'aria-label': t('mode.infoLabel') },
+          h(primitives.IconInfoOutlineRegular, { size: 11, 'aria-hidden': 'true' }))
+        : h('span', { style: { color: 'var(--dsw-alias-label-caption)' } }, 'i'))
+      return h('div', { style: heelStyles.row, 'data-dsh-acpet': 'heel' },
+        h('span', { style: heelStyles.label }, h('span', null, t('mode.label')), info),
+        primitives
+          ? h(primitives.Switch, {
+            style: { position: 'static' },
+            checked: heel,
+            disabled: props.locked === true || pending,
+            label: t('mode.label'),
+            onChange: select,
+          })
+          : h(FallbackSwitch, { checked: heel, disabled: props.locked === true || pending, label: t('mode.label'), onChange: select }))
+    }
+
+    /** Resolve the UI primitives once; absence degrades to a styled fallback. */
+    let primitivesCache = null
+    let primitivesResolved = false
+    function primitivesOf() {
+      if (primitivesResolved) return primitivesCache
+      primitivesResolved = true
+      try {
+        primitivesCache = require('@deepseek-ai/dsh-client-ui-primitives')
+      } catch {
+        primitivesCache = null
+      }
+      return primitivesCache
+    }
+
 
     const KENNEL_ENTRY = 'dsh-acpet-kennel'
     const KENNEL_ROW_KEY = 'dsh-acpet#dsh-acpet-kennel'
@@ -1205,6 +1330,17 @@ window.__ModuleLoader__.load({
             locale: KENNEL_NS,
             inject: () => ({ configForm: kennelForm, t: kt }),
           }, KennelPanel))), 'dsh-acpet:kennel-config-page')
+
+        // The Heel switch lives in the model / reasoning menu, beside the shipped
+        // "Enable agent teamwork" switch, and uses the same primitives.
+        ctx.effect(() => ctx.locale.register(HEEL_NS, { zh: heelZh, en: heelEn }), 'dsh-acpet:heel-locale')
+        ctx.effect(() => ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
+          name: 'conversation.input.model.options',
+          id: 'dsh-acpet-heel',
+          order: 10,
+          locale: HEEL_NS,
+          inject: sessionId => ({ sessionId }),
+        }, HeelToggle)), 'dsh-acpet:heel-switch')
 
         // The kennel tab exists in this bundle even when the kennel row is off;
         // it reports that state instead of pretending to be missing.

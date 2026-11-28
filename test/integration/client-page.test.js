@@ -138,13 +138,29 @@ test('the kennel board registers its tab, body and title', async () => {
   const { registrations, tabs } = await mountClient()
   assert.deepEqual(tabs.map(tab => tab.id), ['dsh-acpet-kennel'])
   const names = registrations.map(item => item.options.name)
-  assert.deepEqual([...new Set(names)].sort(), ['plugins.row.config', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title'])
+  assert.deepEqual([...new Set(names)].sort(), [
+    'conversation.input.model.options',
+    'plugins.row.config',
+    'sidebar.right.pane.tab',
+    'sidebar.right.pane.tab.title',
+  ])
   const keys = registrations.filter(item => item.options.name === 'plugins.row.config').map(item => item.options.key).sort()
   assert.deepEqual(keys, ['dsh-acpet#dsh-acpet', 'dsh-acpet#dsh-acpet-kennel'])
   const title = registrations.find(item => item.options.name === 'sidebar.right.pane.tab.title')
   assert.equal(title.options.key, 'dsh-acpet-kennel')
   const body = registrations.find(item => item.options.name === 'sidebar.right.pane.tab')
   assert.equal(typeof body.component, 'function')
+})
+
+test('the heel switch binds to the model menu, beside the shipped team switch', async () => {
+  const { registrations } = await mountClient()
+  const heel = registrations.find(item => item.options.name === 'conversation.input.model.options')
+  assert.ok(heel, 'the model options slot must receive the heel cell')
+  assert.equal(heel.options.id, 'dsh-acpet-heel', 'a fresh id, so it sits beside agent-team instead of replacing it')
+  assert.equal(heel.options.locale, 'dsh-acpet.heel')
+  assert.equal(typeof heel.component, 'function')
+  assert.equal(typeof heel.options.inject, 'function')
+  assert.deepEqual(heel.options.inject('session-x'), { sessionId: 'session-x' })
 })
 
 const t = key => '«' + key + '»'

@@ -279,8 +279,8 @@ export function apply(ctx, config = {}) {
         res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify(body))
       }
-      if (req.method !== 'POST') {
-        res.setHeader?.('allow', 'POST')
+      if (req.method !== 'POST' && req.method !== 'GET') {
+        res.setHeader?.('allow', 'GET, POST')
         respond(405, { error: 'method not allowed' })
         return
       }
@@ -289,6 +289,16 @@ export function apply(ctx, config = {}) {
         const rejection = connection?.requestRejection?.(req)
         if (rejection) {
           respond(rejection.status ?? 403, { error: rejection.message ?? 'forbidden' })
+          return
+        }
+        if (req.method === 'GET') {
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          const sessionId = url.searchParams.get('session')
+          if (!sessionId) {
+            respond(400, { error: 'session is required' })
+            return
+          }
+          respond(200, { sessionId, heel: service.heelEnabled(sessionId) })
           return
         }
         const body = await readJson(req)
