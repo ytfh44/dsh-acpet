@@ -17,7 +17,9 @@ import { createKennelService } from './host/kennel/service.js'
 import { createKennelStore, kennelFile, resolveDataDir } from './host/kennel/store.js'
 import { createStreamHandlers, createTickets } from './host/kennel/stream.js'
 import { createWalkerRegistry, WALKER_STATE } from './host/walker/registry.js'
-import { normalizeScope } from './host/walker/scope.js'
+import { normalizeScope, judgeToolCall } from './host/walker/scope.js'
+import { describeSignals, evaluateSignals } from './host/walker/watch.js'
+import { inspectEvidence } from './host/walker/evidence.js'
 import { getShared, setShared } from './host/shared.js'
 
 export const name = 'dsh-acpet-kennel'
@@ -65,6 +67,7 @@ const KENNEL_SHAPE = {
   walker: S.nullable(S.openObject()),
   heel: S.nullable(S.boolean()),
   resumed: S.array(S.string()),
+  evidence: S.nullable(S.openObject()),
 }
 
 /** The stable part of the prompt: rules that do not change between turns. */
@@ -171,25 +174,67 @@ export function apply(ctx, config = {}) {
 
   // A settled child means its turn is over: per the same-life-and-death rule the
   // dog it was walking stops too (the record survives, restart stays manual).
+  const walkerActivity = new Map()
+  const superviseWalkers = async () => {
+    const limits = settings()
+    for (const record of walkers.list()) {
+      if (record.state !== WALKER_STATE.WALKING && record.state !== WALKER_STATE.STARTING) continue
+      const poll = await service.pollActivity(record.dog).catch(() => null)
+      if (poll === null) continue
+      const state = walkerActivity.get(record.dog) ?? { lastEventAt: 0, stalledRounds: 0, lastSignalledAt: 0 }
+      if (poll.lastEventAt > 0) state.lastEventAt = poll.lastEventAt
+      state.stalledRounds = poll.toolCalls > 0 ? 0 : (state.stalledRounds ?? 0) + 1
+      const violation = Array.isArray(poll.events)
+        ? poll.events.filter(event => event.kind === 'tool_call').map(event => judgeToolCall(event.payload ?? {}, record.scope ?? { paths: [], allowCommands: null })).find(item => item.outside)
+        : null
+      const verdict = evaluateSignals({
+        now: Date.now(),
+        lastEventAt: state.lastEventAt || record.startedAt,
+        idleMinutes: limits.walkIdleMinutes,
+        outOfScope: Boolean(violation),
+        stalledRounds: state.stalledRounds,
+        stallRounds: limits.walkStallRounds,
+      })
+      walkerActivity.set(record.dog, state)
+      if (verdict.fire.length === 0) continue
+      if (Date.now() - state.lastSignalledAt < 60000) continue
+      state.lastSignalledAt = Date.now()
+      const facts = describeSignals(verdict.fire, verdict.reasons) + (violation ? '\n越界证据：' + violation.reason + ' — ' + violation.detail : '')
+      const sent = await walkers.notify(record.childId, facts)
+      if (!sent) onDiagnostic({ kind: 'walker-unreachable', dog: record.dog, childId: record.childId })
+    }
+  }
+
+  // Crash fallback only: a walker that vanished and produced nothing for ten
+  // minutes must not leave an unsupervised dog running, but this must never
+  // interrupt a turn that is still working.
   const reapSettledWalkers = async () => {
     const agents = get('agents')
     if (typeof agents?.get !== 'function') return
     for (const record of walkers.list()) {
       if (record.state !== WALKER_STATE.WALKING && record.state !== WALKER_STATE.STARTING) continue
-      if (Date.now() - record.startedAt < 15000) continue
+      if (Date.now() - record.startedAt < 600000) continue
       let live = null
       try { live = agents.get(record.childId) ?? null } catch { live = null }
       if (live !== null) continue
+      const activity = walkerActivity.get(record.dog) ?? null
+      if (activity !== null && Date.now() - (activity.lastEventAt || record.startedAt) < 600000) continue
       walkers.setState(record.childId, WALKER_STATE.FINISHED)
       if (record.dog !== null) {
         service.undesignateWalker(record.dog)
-        await service.stopForSystem(record.dog, 'walker-finished').catch(() => null)
+        onDiagnostic({ kind: 'walker-reaped', dog: record.dog, childId: record.childId })
+        await service.stopForSystem(record.dog, 'walker-vanished').catch(() => null)
       }
       walkers.release(record.childId)
+      walkerActivity.delete(record.dog)
     }
   }
+
   ctx.effect(() => {
-    const timer = setInterval(() => { void reapSettledWalkers() }, 8000)
+    const timer = setInterval(() => {
+      void superviseWalkers()
+      void reapSettledWalkers()
+    }, 8000)
     timer.unref?.()
     return () => clearInterval(timer)
   })
@@ -284,7 +329,7 @@ function handlersDispose(unregister) {
  * @returns {object} tool definition.
  */
 function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => []) {
-  const ACTIONS = ['list', 'start', 'stop', 'restart', 'adopt', 'rename', 'prune', 'forget', 'status', 'walk', 'heel']
+  const ACTIONS = ['list', 'start', 'stop', 'restart', 'adopt', 'rename', 'prune', 'forget', 'status', 'walk', 'heel', 'report']
   const PROPERTIES = {
     action: { type: 'string', enum: ACTIONS },
     dog: { type: 'string', maxLength: 128, allowEmpty: false },
@@ -296,6 +341,8 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
     objective: { type: 'string', maxLength: 16384 },
     resumeFrom: { type: 'string', maxLength: 128, allowEmpty: false },
     enabled: { type: 'boolean' },
+    evidence: { type: 'string', maxLength: 65536 },
+    done: { type: 'boolean' },
     scope: {
       type: 'object',
       properties: {
@@ -321,7 +368,7 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
       const action = String(args.action)
       const agent = exec?.agent
       const notice = agent?.session?.id ? noticeFor(agent.session.id) : null
-      const result = { action, notice, dogs: [], adoptable: [], counts: {}, dog: null, removed: [], walker: null, heel: null, resumed: [] }
+      const result = { action, notice, dogs: [], adoptable: [], counts: {}, dog: null, removed: [], walker: null, heel: null, resumed: [], evidence: null }
       try {
         switch (action) {
           case 'list': {
@@ -424,6 +471,18 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
             const key = heelKey(agent)
             if (!key) throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'this session has no id to hold heel state')
             result.heel = await service.setHeel(key, args.enabled === true)
+            break
+          }
+          case 'report': {
+            const dogName = requireDog(args, 'report')
+            const childId = walkers.childForDog(dogName)
+            if (childId === null) throw new AcpError(ACP_ERROR.INVALID_REQUEST, dogName + ' has no walker to report for')
+            const verdict = inspectEvidence(args.evidence)
+            if (args.done === true && !verdict.ok) {
+              throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'no reproducible evidence: command output, test result, or diff is required before done', { kinds: verdict.kinds })
+            }
+            walkers.setVerdict(childId, { ok: verdict.ok, kinds: verdict.kinds, done: args.done === true })
+            result.evidence = { ok: verdict.ok, kinds: verdict.kinds, done: args.done === true }
             break
           }
           default:

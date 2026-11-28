@@ -31,6 +31,8 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
   const heel = new Map()
   /** dog name → the walker session allowed to drive it (memory only) */
   const walkerOf = new Map()
+  /** dog name → { lastEventAt, cursors: Map<sessionId, seq> } */
+  const activity = new Map()
   let seq = 0
   let loaded = false
   let disposed = false
@@ -270,11 +272,45 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
       await ensureLoaded()
       const dog = dogs.get(String(name)) ?? null
       if (dog === null || dog.state !== DOG_STATE.RUNNING) return null
+      const wasStoppedByUs = true
       await stopDog(dog, { force: false })
-      onDiagnostic?.({ kind: 'kennel-system-stop', dog: dog.name, reason })
+      onDiagnostic?.({ kind: 'kennel-system-stop', dog: dog.name, reason, by: 'kennel', wasStoppedByUs })
       emit()
       await persist()
       return dog
+    },
+
+    /**
+     * Drain new ACP events for a running dog and report activity facts.
+     * Uses the transcript cursors so repeated polls never re-read an event.
+     * @param {string} name - dog name.
+     * @returns {Promise<{events: object[], lastEventAt: number, toolCalls: number} | null>}
+     */
+    async pollActivity(name) {
+      await ensureLoaded()
+      const dog = dogs.get(String(name)) ?? null
+      if (dog === null || dog.state !== DOG_STATE.RUNNING) return null
+      const liveConnection = live.get(dog.name)?.connection ?? null
+      const transcript = liveConnection?.transcript ?? null
+      if (transcript === null) return { events: [], lastEventAt: activity.get(dog.name)?.lastEventAt ?? 0, toolCalls: 0 }
+      const state = activity.get(dog.name) ?? { lastEventAt: 0, cursors: new Map() }
+      const fresh = []
+      for (const sessionId of dog.acpSessionIds) {
+        const since = state.cursors.get(sessionId) ?? 0
+        try {
+          const page = transcript.events(sessionId, { since, limit: 200 })
+          for (const event of page.events ?? []) {
+            fresh.push(event)
+            if (event.seq > since) state.cursors.set(sessionId, event.seq)
+          }
+        } catch (error) {
+          onDiagnostic?.({ kind: 'kennel-activity-failed', dog: dog.name, sessionId, error: String(error?.message ?? error) })
+        }
+      }
+      const toolCalls = fresh.filter(event => event.kind === 'tool_call' || event.kind === 'tool_call_update').length
+      if (fresh.length > 0) state.lastEventAt = now()
+      activity.set(dog.name, state)
+      return { events: fresh, lastEventAt: state.lastEventAt, toolCalls }
     },
 
     /** Restart a stopped dog, restoring its ACP sessions only on evidence. */

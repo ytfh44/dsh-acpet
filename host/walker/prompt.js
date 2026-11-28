@@ -69,6 +69,8 @@ export function walkerSections({ dog, objective, scope, limits, walkerName }) {
     '3. 越界：狗的 tool_call 写入落在 scope 之外，或执行了 scope 允许清单之外的命令。',
     '命中信号后由你决定干预方式；若连续 ' + stall + ' 轮既没有新的工具调用、objective 也没有推进，就判定卡死：上报原因并停止那只狗。',
     '不要替狗写代码，也不要把"狗说它做完了"当作完成。',
+    '声明完成之前，先调用 `acp_kennel report { dog, evidence, done: true }` 把证据摘要交上去：没有证据会被当场拒绝。',
+    '结束前请自己用 `acp_kennel stop` 把这只狗停掉（记录与会话会保留）；这样"walker 结束"与"狗停"是同一个动作，而不是两个人各停一次。',
   ].join('\n')
 
   const binding = [

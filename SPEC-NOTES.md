@@ -120,3 +120,7 @@
 34. 狗仍然归**主人**：`walk` 在子代理首轮之前把 walker 的 `childId` 登记成狗的**受托者**（`designateWalker`），可见域对「主人 sessionId 或受托 sessionId」放行；`stop`/`forget`/结算收割时解除。否则 walker 会看不到自己被指派的那只狗（实测过：它会转而另建一只）。
 35. 看板第八列显示 walker 状态与 objective；人的 Heel 开关走 `POST /acpet/kennel/heel`（同源 + `requestRejection`，未带凭证时 403、非 POST 时 405），而不是计划里的会话命令——插件路由已验证可用，命令通道未验证。
 36. **同生共死**由 8 秒结算收割器落地：walker 对应的子代理不再 live（且已存在超过 15 秒）即判定其轮次结束，停掉那只狗并解除受托；`selfBind`（团队强制转化、尚未绑狗）只释放记录。
+
+37. 监督循环是**事实推送**而不是代办：8 秒 ticker 用 transcript 游标轮询每只正在被遛的狗，命中空闲/越界/停滞信号后，把事实用 followup 推给**仍然 live** 的 walker；它自己从不 cancel/prompt/stop，同类信号 60 秒内只推一次。
+38. **证据强制**落在工具边界：`acp_kennel report { dog, evidence, done }` 用 `inspectEvidence` 校验命令输出/测试结果/差异三类形式；`done: true` 但没有证据会被拒绝，并回带缺失的类别。walker 的准则要求在声明完成前先调用它。
+39. **结束信号由 walker 自己做**：准则要求它在结束前用 `acp_kennel stop` 停狗（记录与会话保留）。8 秒收割器因此降级为**崩溃兜底**：只有在子代理消失且 10 分钟无任何活动时才停狗，避免上一轮实测到的「收割器打断在途回合」竞态。

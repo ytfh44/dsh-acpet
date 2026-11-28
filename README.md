@@ -21,7 +21,7 @@ DSH 插件：把 **ACP（Agent Client Protocol，ACP v1）** 客户端做成一�
 | `acp_subagents` | 检查服务端暴露的 subagent：list（标题/状态/能力/工具数）、get（子会话完整投影） |
 | `acp_answer` | 应答挂起请求（权限 / elicitation），或切换连接的权限策略 |
 | `acp_disconnect` | 关闭会话并终止进程；Kennel 启用时即 stop **默认狗**（记录保留），`force:true` 立即终止 |
-| `acp_kennel` | **犬舍**：list / start / stop / restart / adopt / rename / prune / forget / status（见下节） |
+| `acp_kennel`（含 `report`） | **犬舍**：list / start / stop / restart / adopt / rename / prune / forget / status（见下节） |
 
 ## 阻塞与异步
 
@@ -80,6 +80,8 @@ Heel 是会话级的「必须有人随行」模式。`acp_kennel` 的 `walk` 动
 - **组成**：`walk` 时用固定前缀铸造 `childId`，在 `agent/created` 上给这个子代理注入三段上下文（准则 / 狗绑定 / 完成标准），并用 `tools.restrict` 收窄工具面（`acp_*` + 只读）。**不使用 agent preset**，因此它仍是真子代理，保留 8 个活跃上限与结果通知。
 - **谁能变成 walker**：Heel 与 Team 双开时，之后所有新建子代理都按同一套注入（类型替换）；只开 Heel 时，只有 `walk` 派生的（按 `session-walker-` 前缀识别）。
 - **三档狗来源**：默认**新建**一只狗；显式 `dog` 复用已在跑的狗；`resumeFrom` 新建狗并把旧狗的 ACP 会话 `load`/`resume` 过来（严格证据门槛，不支持则拒绝并说明）。
+- **监督**：服务端每 8 秒用 transcript 游标轮询狗的事件；命中「空闲 60 分钟 / 越界 / 5 轮无进展」时把**事实**推给仍活着的 walker，由它决定是否干预（同类信号 60 秒内不重复）。
+- **证据**：声明完成前必须调用 `acp_kennel report { dog, evidence, done: true }`；没有命令输出、测试结果或文件差异会被拒绝。
 - **干预范围**：只允许推（prompt/续跑）、取消当前 turn、停狗、上报；**不许重启**、不许写代码。完成必须有可复现证据（命令输出 / 测试结果 / 文件差异）。
 - **可见性**：狗仍归主人；`walk` 把 walker 的会话登记为这只狗的**受托者**，因此 walker 能看到并驱动它，主人的可见性不受影响。
 - **状态与恢复**：Heel 存在 `kennel.<profile>.json` 的 `heel` 映射（会话级、durable）；walker 关系只在内存，重启后不重建，狗按既有规则恢复为 `stopped`。

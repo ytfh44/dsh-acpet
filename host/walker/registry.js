@@ -203,12 +203,21 @@ export function createWalkerRegistry({ ctx, settings, onDiagnostic, now = () => 
         startedAt: record.startedAt,
         forced: record.forced,
         childId: record.childId,
+        verdict: record.verdict ?? null,
       }
     },
 
     /** Every walker, for diagnostics. */
     list() {
       return [...walkers.values()].map(record => ({ ...record }))
+    },
+
+    /** Record the walker's evidence verdict for the board and the owner. */
+    setVerdict(childId, verdict) {
+      const record = walkers.get(String(childId))
+      if (!record) return null
+      record.verdict = verdict === null ? null : { ...verdict, at: now() }
+      return record
     },
 
     /** Mark a walker's observable state. */
@@ -222,6 +231,24 @@ export function createWalkerRegistry({ ctx, settings, onDiagnostic, now = () => 
     /** Find the walker of a dog, if any. */
     childForDog(dogName) {
       return byDog.get(String(dogName)) ?? null
+    },
+
+    /**
+     * Send a message to a live walker. The rules layer reports facts; the walker
+     * decides what to do, so this never cancels or stops anything itself.
+     * @returns {boolean} whether a live child accepted the message.
+     */
+    async notify(childId, text) {
+      const agents = get('agents')
+      const agent = typeof agents?.get === 'function' ? agents.get(String(childId)) : null
+      if (!agent || typeof agent.followup !== 'function') return false
+      try {
+        await agent.followup([{ type: 'text', text: String(text) }])
+        return true
+      } catch (error) {
+        onDiagnostic?.({ kind: 'walker-notify-failed', childId: String(childId), error: String(error?.message ?? error) })
+        return false
+      }
     },
 
     /** Drop a walker record (dog stopped, walker settled, or owner forgot it). */
