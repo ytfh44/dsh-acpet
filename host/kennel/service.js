@@ -76,11 +76,13 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
     return dog
   }
 
+  const currentCore = () => (typeof core === 'function' ? core() : core)
   const requireCore = () => {
-    if (!core || typeof core.createRegistry !== 'function') {
+    const value = currentCore()
+    if (!value || typeof value.createRegistry !== 'function') {
       throw new KennelError(ACP_ERROR.METHOD_UNSUPPORTED, 'the dsh-acpet tool row is disabled; enable it to run dogs')
     }
-    return core
+    return value
   }
 
   /** Registry + connection for one dog, created on first use. */

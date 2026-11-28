@@ -13,6 +13,7 @@ import { AcpError, ACP_ERROR, toAcpError } from './errors.js'
 import { summarize } from './capability.js'
 import { PERMISSION_MODE } from './policy.js'
 import { cfg } from './config.js'
+import { getShared } from './shared.js'
 
 /** Build the prompt content blocks a caller asked for. */
 export function promptBlocks(prompt) {
@@ -35,7 +36,7 @@ export function createService({ ctx, config, transcript, registry, prober, autoP
     return registry.connectionFor(targetId)
   }
 
-  const kennelOf = () => (typeof ctx.get === 'function' ? ctx.get('acpetKennel') : null)
+  const kennelOf = () => getShared('kennel') ?? (typeof ctx.get === 'function' ? ctx.get('acpetKennel') : null)
   const kennelActive = () => {
     const kennel = kennelOf()
     return kennel && kennel.ready === true ? kennel : null

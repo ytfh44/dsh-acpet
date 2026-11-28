@@ -16,6 +16,7 @@ import { composeName } from './host/kennel/names.js'
 import { createKennelService } from './host/kennel/service.js'
 import { createKennelStore, kennelFile, resolveDataDir } from './host/kennel/store.js'
 import { createStreamHandlers, createTickets } from './host/kennel/stream.js'
+import { getShared, setShared } from './host/shared.js'
 
 export const name = 'dsh-acpet-kennel'
 export const inject = ['tools']
@@ -72,7 +73,7 @@ export function apply(ctx, config = {}) {
     diagnostics.push({ at: Date.now(), ...diagnostic })
     if (diagnostics.length > 50) diagnostics.shift()
   }
-  const core = () => get('acpetCore') ?? null
+  const core = () => getShared('acpetCore') ?? get('acpetCore') ?? null
   const profile = () => get('profileContext')?.name ?? 'default'
   const store = createKennelStore({
     file: kennelFile(resolveDataDir(cfg(core()?.config, 'dataDir')), profile()),
@@ -90,6 +91,7 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.provide('acpetKennel', service)
+  const releaseShared = setShared('kennel', service)
   const tool = buildTool(service, noticeFor)
   const unregister = typeof ctx.tools?.register === 'function' ? ctx.tools.register(tool) : null
 
@@ -137,6 +139,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => () => {
     unsubscribe?.()
+    releaseShared()
     handlersDispose(unregister)
     void service.dispose().catch(() => {})
   })

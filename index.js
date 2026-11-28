@@ -20,6 +20,7 @@ import { createTools } from './host/tools.js'
 import { createHarnessSpawnAdapter } from './host/transport.js'
 import { createAutoProbe } from './host/autoprobe.js'
 import { cfg, configuredTargets, isPathChanged } from './host/config.js'
+import { setShared } from './host/shared.js'
 
 export const name = 'dsh-acpet'
 export const inject = ['tools', 'systemPrompt', 'workingDirectory', 'subprocess']
@@ -129,27 +130,29 @@ export async function apply(ctx, config = {}) {
 
   // The Kennel row borrows the resolved targets and a fresh registry from this
   // row: one definition of what a target is, one connection table per dog.
-  if (typeof ctx.provide === 'function') {
-    ctx.provide('acpetCore', {
-      config,
-      defaultTargetId: () => registry.defaultTargetId(),
-      createRegistry: () => createRegistry({ ctx, config, transcript, spawn }),
-      async probeCapability(targetId) {
-        const result = await prober.probe({ target: targetId, depth: 'shallow', refresh: false })
-        const verdicts = result?.capability?.verdicts ?? []
-        return {
-          supported: verdicts.filter(item => item.verdict === 'supported').map(item => item.method),
-          evidence: {
-            at: Date.now(),
-            version: result?.agentInfo?.version ?? null,
-            mismatches: (result?.capability?.mismatches ?? []).length,
-            quirks: (result?.capability?.quirks ?? []).length,
-            depth: result?.depth ?? null,
-          },
-        }
-      },
-    })
+  // Sibling rows cannot see each other's provided services, so the bridge is
+  // the shared module slot; either side may be absent.
+  const core = {
+    config,
+    defaultTargetId: () => registry.defaultTargetId(),
+    createRegistry: () => createRegistry({ ctx, config, transcript, spawn }),
+    async probeCapability(targetId) {
+      const result = await prober.probe({ target: targetId, depth: 'shallow', refresh: false })
+      const verdicts = result?.capability?.verdicts ?? []
+      return {
+        supported: verdicts.filter(item => item.verdict === 'supported').map(item => item.method),
+        evidence: {
+          at: Date.now(),
+          version: result?.agentInfo?.version ?? null,
+          mismatches: (result?.capability?.mismatches ?? []).length,
+          quirks: (result?.capability?.quirks ?? []).length,
+          depth: result?.depth ?? null,
+        },
+      }
+    },
   }
+  const releaseShared = setShared('acpetCore', core)
+  if (typeof ctx.provide === 'function') ctx.provide('acpetCore', core)
 
   // The settings page commits volatile values into the running fiber and emits
   // the exact changed paths. The registry rebuilds its target list from the
@@ -175,6 +178,7 @@ export async function apply(ctx, config = {}) {
     ctx.effect(() => () => {
       autoProbe.dispose()
       for (const dispose of unregisterTools) dispose?.()
+      releaseShared()
       void registry.disposeAll().catch(() => {})
     })
   }
