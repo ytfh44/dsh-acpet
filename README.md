@@ -73,6 +73,18 @@ Kennel 是本 bundle 的**第二个组件**（Loader row `dsh-acpet/kennel`）�
 - **通道**：SSE（`/acpet/kennel/stream`）走 DSH 自己的 HTTP 服务，先经 `ctx.connection.requestRejection`（Host/Origin 围栏 + 签名 cookie），再校验一次性票据（30s、单次、绑定 sessionId）；帧为 `snapshot` / `delta`，带 `seq`（跳号即重连重拉），15s 心跳。`/acpet/kennel/ticket` 负责发票。
 - **提示模型**：Kennel 行注册稳定的 system prompt 段落；「有狗停了」这类变化排队成一次性通知，随该会话下一次 `acp_kennel` 结果返回（`AssembleContext` 不含会话，无法按会话注入 prompt）。
 
+## Walker（遛狗人）
+
+Heel 是会话级的「必须有人随行」模式。`acp_kennel` 的 `walk` 动作为一只狗派生一个专用子代理（Walker），由它**推着**狗干活，而不是主人自己盯。
+
+- **组成**：`walk` 时用固定前缀铸造 `childId`，在 `agent/created` 上给这个子代理注入三段上下文（准则 / 狗绑定 / 完成标准），并用 `tools.restrict` 收窄工具面（`acp_*` + 只读）。**不使用 agent preset**，因此它仍是真子代理，保留 8 个活跃上限与结果通知。
+- **谁能变成 walker**：Heel 与 Team 双开时，之后所有新建子代理都按同一套注入（类型替换）；只开 Heel 时，只有 `walk` 派生的（按 `session-walker-` 前缀识别）。
+- **三档狗来源**：默认**新建**一只狗；显式 `dog` 复用已在跑的狗；`resumeFrom` 新建狗并把旧狗的 ACP 会话 `load`/`resume` 过来（严格证据门槛，不支持则拒绝并说明）。
+- **干预范围**：只允许推（prompt/续跑）、取消当前 turn、停狗、上报；**不许重启**、不许写代码。完成必须有可复现证据（命令输出 / 测试结果 / 文件差异）。
+- **状态与恢复**：Heel 存在 `kennel.<profile>.json` 的 `heel` 映射（会话级、durable）；walker 关系只在内存，重启后不重建，狗按既有规则恢复为 `stopped`。
+
+配置（volatile）：`walkIdleMinutes`(60)、`walkStallRounds`(5)、`walkSoftCap`(4)、`walkModel`。
+
 ## 错误提示与手动刷新
 
 能力结论可能过期时（方法被拒、协议不符、可执行文件解析失败、启动失败），工具错误消息**末尾**会追加一段固定提示，内含可直接照抄的调用：

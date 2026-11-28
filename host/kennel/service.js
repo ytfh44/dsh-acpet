@@ -27,6 +27,8 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
   const dogs = new Map()
   /** name → { connection, registry } */
   const live = new Map()
+  /** root session id → heel enabled */
+  const heel = new Map()
   let seq = 0
   let loaded = false
   let disposed = false
@@ -41,7 +43,7 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
 
   const persist = async () => {
     try {
-      await store.save([...dogs.values()], seq)
+      await store.save([...dogs.values()], seq, Object.fromEntries(heel))
     } catch (error) {
       onDiagnostic?.({ kind: 'kennel-store-write-failed', error: String(error?.message ?? error) })
     }
@@ -55,6 +57,9 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
       // A record that was running when the host exited is stopped now.
       if (record.state === DOG_STATE.RUNNING) record.state = DOG_STATE.STOPPED
       dogs.set(record.name, record)
+    }
+    for (const [sessionId, enabled] of Object.entries(document.heel ?? {})) {
+      if (enabled === true) heel.set(sessionId, true)
     }
     loaded = true
   }
@@ -365,6 +370,68 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
       markRunning(dog, dog.acpSessionIds)
       emit()
       await persist()
+    },
+
+    /** Whether heel mode is on for one root session. */
+    heelEnabled(sessionId) {
+      return heel.get(String(sessionId)) === true
+    },
+
+    /** Turn heel mode on or off for one root session (durable). */
+    async setHeel(sessionId, enabled) {
+      const key = String(sessionId)
+      if (enabled === true) heel.set(key, true)
+      else heel.delete(key)
+      emit()
+      await persist()
+      return this.heelEnabled(key)
+    },
+
+    /** Every session with heel enabled (diagnostics and the board). */
+    heelSessions() {
+      return [...heel.keys()]
+    },
+
+    /**
+     * Restore ACP sessions of an old dog onto a fresh dog, on evidence only.
+     * @param {object} agent - calling agent.
+     * @param {string} dogName - the new dog (must be running).
+     * @param {string[]} sessionIds - sessions to load/resume.
+     * @returns {Promise<string[]>} the sessions actually restored.
+     */
+    async resumeSessions(agent, dogName, sessionIds) {
+      await ensureLoaded()
+      const viewer = viewerOf(agent)
+      const dog = byName(viewer, dogName)
+      if (dog.state !== DOG_STATE.RUNNING) throw new KennelError(ACP_ERROR.INVALID_REQUEST, dog.name + ' is ' + dog.state + '; start it first')
+      if (!Array.isArray(sessionIds) || sessionIds.length === 0) return []
+      const runtime = requireCore()
+      const probe = await runtime.probeCapability(dog.target)
+      const supported = probe?.supported ?? []
+      const load = supported.includes('session/load')
+      const resume = supported.includes('session/resume')
+      if (!load && !resume) {
+        throw new KennelError(ACP_ERROR.METHOD_UNSUPPORTED, 'peer does not support session/load or session/resume; cannot reuse old sessions', { evidence: probe?.evidence ?? null })
+      }
+      const connection = await connectDog(dog)
+      const restored = []
+      for (const sessionId of sessionIds) {
+        try {
+          if (load) await connection.loadSession({ sessionId, cwd: dog.cwd, additionalDirectories: [], mcpServers: [] })
+          else await connection.resumeSession({ sessionId, cwd: dog.cwd, additionalDirectories: [], mcpServers: [] })
+          restored.push(String(sessionId))
+        } catch (error) {
+          onDiagnostic?.({ kind: 'kennel-resume-failed', dog: dog.name, sessionId, error: String(error?.message ?? error) })
+        }
+      }
+      if (restored.length > 0) {
+        dog.acpSessionIds = restored
+        markRunning(dog, restored)
+        dog.lastProbe = probe?.evidence ?? dog.lastProbe
+        emit()
+        await persist()
+      }
+      return restored
     },
 
     /** Record the newest probe verdict on the dog for the board. */

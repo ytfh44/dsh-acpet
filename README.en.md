@@ -73,6 +73,18 @@ Kennel is this bundle's **second component** (Loader row `dsh-acpet/kennel`) and
 - **Transport**: SSE at `/acpet/kennel/stream` over DSH's own HTTP server. Every request passes `ctx.connection.requestRejection` (Host/Origin fence + signed cookie) and then a single-use ticket (30 s, bound to one session). Frames are `snapshot` / `delta` with `seq` (a gap forces a reconnect and a fresh snapshot) plus a 15 s heartbeat. `/acpet/kennel/ticket` issues tickets.
 - **Telling the model**: the Kennel row registers a stable system-prompt section; "a dog stopped" style changes are queued as a one-shot note delivered with that session's next `acp_kennel` result (`AssembleContext` carries no session, so per-session prompt injection is not available).
 
+## Walker
+
+Heel is a session-level "this dog must have someone alongside it" mode. The `walk` action of `acp_kennel` spawns a dedicated subagent (a Walker) that **drives** one dog, instead of the owner watching it by hand.
+
+- **Composition**: `walk` mints a recognisable `childId`, and at `agent/created` the new child receives three prompt sections (rules / binding / done criteria) plus a `tools.restrict` allowlist (`acp_*` + read-only). **No agent preset is involved**, so it stays a real subagent with the 8-active limit and result delivery.
+- **Who becomes a walker**: with Heel and Team both on, every newly created subagent is composed the same way (type replacement); with only Heel on, only the children spawned by `walk` (recognised by the `session-walker-` prefix).
+- **Three dog sources**: a new dog by default; an explicit `dog` to reuse a running one; `resumeFrom` to create a new dog while loading/resuming the old dog's ACP sessions (strict evidence gate — refused with the evidence when unsupported).
+- **Interventions**: prompt/continue, cancel the current turn, stop the dog, report. **No restart**, no writing code. Completion requires reproducible evidence (command output / test result / file diff).
+- **State**: Heel lives in the `heel` map of `kennel.<profile>.json` (session-scoped, durable); walker relationships are memory-only, so a restart rebuilds nothing and the dog comes back as `stopped`.
+
+Config (volatile): `walkIdleMinutes` (60), `walkStallRounds` (5), `walkSoftCap` (4), `walkModel`.
+
 ## Error hints and manual refresh
 
 When a capability verdict may be stale (a method was refused, the protocol does not match, the executable no longer resolves, spawning failed), the tool error message **ends with** a fixed recommendation that contains a copyable call:

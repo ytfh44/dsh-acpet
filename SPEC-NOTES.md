@@ -100,3 +100,19 @@
 - ACP v2 / Preview 方法；REST 版 Agent Communication Protocol。
 - 插件页之外的 UI 卡片/侧栏、持久化 ACP transcript、跨进程恢复、远程 transport（Streamable HTTP）。
 - 对子会话发 prompt（协议禁止）。子代理可控面 = 观察 + 具备 `cancel` 时取消。
+## 9. Walker 与 Heel（2026-11-29）
+
+### Phase 0 验证（源码取证，非推测）
+
+- **V1 —— `startActivation({childId})` 对已存在的会话抛 `DUPLICATE_CHILD`**（`dsh-subagent/src/manager.ts` 的 `assertChildIdAvailable`：resident、live agent、session 三处任一命中即拒绝）。冷恢复只有一条路：对该 id 调 `sendMessage`。因此 `resumeFrom` 复用 **ACP 会话**（`session/load|resume`），不复用子代理会话。
+- **V2 —— 最小段序是 `HARNESS_IDENTITY = -1000`**（`dsh-system-prompt/SECTION_ORDERS`，共 35 项）。`section()` 只校验 `Number.isFinite(order)` 并按升序拼接，因此 `order = -2000` 可以严格排在 harness 身份之前。
+- **V3 —— 创建顺序是 `sessions.announce → setup → commit → agents.enter → agents.announce`**（`dsh-agent-loop/src/index.ts:629-638`）。首轮由调用方的 `followup` 驱动，所以在 `agent/created` 里注入严格早于该代理的第一轮。
+
+### 不变量
+
+28. Walker 是**注入式组合**：在 `agent/created` 上对命中的子代理注册三段 prompt（准则 / 绑定 / 完成标准）并 `tools.restrict`，**不使用 agent preset**。因此它仍是真子代理，保留每树 8 个活跃上限与结果 notice 投递。
+29. 谁是 walker：**Heel + Team 双开** → 之后所有 `meta.origin === 'subagent'` 的新代理；**只开 Heel** → 只有 `acp_kennel walk` 派生的（用 `childId` 前缀 `session-walker-` 识别）。
+30. `agent/created` 的 payload 是 `{ agent, source, signal }` 而不是 agent 本身；且事件由 agent loop 自己的 fiber 发出，监听必须带 `{ global: true }`。
+31. `tools.restrict` 对**未知工具名直接抛错**（不是忽略），所以白名单只能列真实存在的全局工具名；没有 `ls`。
+32. Heel 是**会话级 durable 状态**，但落在 `kennel.<profile>.json` 的 `heel` 映射里，而不是会话投影：`session.append` 的输入结构与读投影 API 尚未验证，先不引入未证实的依赖。
+33. walker 关系**只在内存**：重启后不重建 walker，狗按既有规则恢复为 `stopped`，Heel 状态保留。

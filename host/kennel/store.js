@@ -40,10 +40,15 @@ export function createKennelStore({ file, onDiagnostic, now = () => Date.now() }
       const text = await readFile(file, 'utf8')
       const parsed = JSON.parse(text)
       if (parsed?.version !== FORMAT || !Array.isArray(parsed.dogs)) throw new Error('unsupported kennel document')
-      loaded = { version: FORMAT, seq: Number(parsed.seq) || 0, dogs: parsed.dogs.filter(isRecord) }
+      loaded = {
+        version: FORMAT,
+        seq: Number(parsed.seq) || 0,
+        dogs: parsed.dogs.filter(isRecord),
+        heel: isPlainRecord(parsed.heel) ? parsed.heel : {},
+      }
     } catch (error) {
       if (error?.code === 'ENOENT') {
-        loaded = { version: FORMAT, seq: 0, dogs: [] }
+        loaded = { version: FORMAT, seq: 0, dogs: [], heel: {} }
         return loaded
       }
       const backup = file + '.corrupt-' + now()
@@ -53,7 +58,7 @@ export function createKennelStore({ file, onDiagnostic, now = () => Date.now() }
       } catch (renameError) {
         onDiagnostic?.({ kind: 'kennel-store-unreadable', file, error: String(error?.message ?? error), renameError: String(renameError?.message ?? renameError) })
       }
-      loaded = { version: FORMAT, seq: 0, dogs: [] }
+      loaded = { version: FORMAT, seq: 0, dogs: [], heel: {} }
     }
     return loaded
   }
@@ -62,8 +67,8 @@ export function createKennelStore({ file, onDiagnostic, now = () => Date.now() }
     file,
     load,
     /** Replace the persisted pack and bump the sequence. */
-    async save(dogs, seq) {
-      const document = { version: FORMAT, seq, dogs }
+    async save(dogs, seq, heel = {}) {
+      const document = { version: FORMAT, seq, dogs, heel }
       await mkdir(dirname(file), { recursive: true })
       const temporary = file + '.tmp'
       await writeFile(temporary, JSON.stringify(document, null, 2), 'utf8')
@@ -86,6 +91,12 @@ function isRecord(dog) {
     && typeof dog.ownerSessionId === 'string'
     && typeof dog.ownerCwd === 'string'
     && (dog.state === 'running' || dog.state === 'stopped' || dog.state === 'dead_session')
+}
+
+/** A plain object of booleans keyed by session id. */
+function isPlainRecord(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.values(value).every(item => typeof item === 'boolean')
 }
 
 /**

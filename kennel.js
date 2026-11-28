@@ -16,6 +16,8 @@ import { composeName } from './host/kennel/names.js'
 import { createKennelService } from './host/kennel/service.js'
 import { createKennelStore, kennelFile, resolveDataDir } from './host/kennel/store.js'
 import { createStreamHandlers, createTickets } from './host/kennel/stream.js'
+import { createWalkerRegistry } from './host/walker/registry.js'
+import { normalizeScope } from './host/walker/scope.js'
 import { getShared, setShared } from './host/shared.js'
 
 export const name = 'dsh-acpet-kennel'
@@ -29,6 +31,10 @@ export const Config = Schema.object({
   stopGraceMs: Schema.number().default(15000).volatile().description('Cancel-to-kill grace for one stop.'),
   boardRefreshMs: Schema.number().default(1500).volatile(),
   pruneStoppedOlderMs: Schema.number().default(0),
+  walkIdleMinutes: Schema.number().default(60).volatile().description('Idle minutes before a walker treats a dog as stuck.'),
+  walkStallRounds: Schema.number().default(5).volatile().description('Rounds without progress before a walker gives up.'),
+  walkSoftCap: Schema.number().default(4).volatile().description('Walkers this component will run at once.'),
+  walkModel: Schema.string().volatile().description('Optional model override for walkers.'),
 })
 
 const TICKET_PATH = '/acpet/kennel/ticket'
@@ -42,6 +48,9 @@ const KENNEL_SHAPE = {
   dog: S.nullable(S.openObject()),
   removed: S.array(S.string()),
   notice: S.nullable(S.string()),
+  walker: S.nullable(S.openObject()),
+  heel: S.nullable(S.boolean()),
+  resumed: S.array(S.string()),
 }
 
 /** The stable part of the prompt: rules that do not change between turns. */
@@ -67,6 +76,10 @@ export function apply(ctx, config = {}) {
     allowAdopt: cfg(config, 'allowAdopt') !== false,
     stopGraceMs: Number(cfg(config, 'stopGraceMs')) || 15000,
     boardRefreshMs: Number(cfg(config, 'boardRefreshMs')) || 1500,
+    walkIdleMinutes: Number(cfg(config, 'walkIdleMinutes')) || 60,
+    walkStallRounds: Number(cfg(config, 'walkStallRounds')) || 5,
+    walkSoftCap: Number(cfg(config, 'walkSoftCap')) || 4,
+    walkModel: cfg(config, 'walkModel') || null,
   })
   const diagnostics = []
   const onDiagnostic = diagnostic => {
@@ -92,7 +105,47 @@ export function apply(ctx, config = {}) {
 
   ctx.provide('acpetKennel', service)
   const releaseShared = setShared('kennel', service)
-  const tool = buildTool(service, noticeFor)
+
+  // Walker composition: one child agent per dog, composed at creation time by
+  // injecting three prompt sections and a tool allowlist (never a preset).
+  const walkers = createWalkerRegistry({
+    ctx,
+    settings: () => ({ idleMinutes: settings().walkIdleMinutes, stallRounds: settings().walkStallRounds }),
+    onDiagnostic,
+  })
+  const teamEnabledFor = agent => {
+    try {
+      const teams = get('agentTeams')
+      return typeof teams?.isEnabled === 'function' ? teams.isEnabled(agent) === true : false
+    } catch { return false }
+  }
+  /** The session whose heel switch governs this agent (root, when it has a parent). */
+  const heelKeyFor = agent => {
+    const header = agent?.session?.header
+    const id = header?.parentSession ?? agent?.session?.id
+    return typeof id === 'string' ? id : ''
+  }
+  // `agent/created` carries `{ agent, source, signal }` and is emitted by the
+  // agent loop's own scope, so this row must listen globally to see it.
+  const attachWalker = payload => {
+    const agent = payload?.agent ?? payload
+    try {
+      walkers.attach(agent, {
+        heelEnabled: service.heelEnabled(heelKeyFor(agent)),
+        teamEnabled: teamEnabledFor(agent),
+      })
+    } catch (error) {
+      onDiagnostic({ kind: 'walker-attach-failed', error: String(error?.message ?? error) })
+    }
+  }
+  ctx.effect(() => {
+    if (typeof ctx.on !== 'function') return () => {}
+    const off = ctx.on('agent/created', attachWalker, { global: true })
+    diagnostics.push({ kind: 'walker-listener', target: 'ctx.on', ok: true, at: Date.now() })
+    return () => { try { off?.() } catch { /* already disposed */ } }
+  })
+
+  const tool = buildTool(service, walkers, noticeFor, settings, () => diagnostics.slice(-6))
   const unregister = typeof ctx.tools?.register === 'function' ? ctx.tools.register(tool) : null
 
   const systemPrompt = get('systemPrompt')
@@ -155,8 +208,8 @@ function handlersDispose(unregister) {
  * @param {(sessionId: string) => string|null} noticeFor - one-shot note reader.
  * @returns {object} tool definition.
  */
-function buildTool(service, noticeFor) {
-  const ACTIONS = ['list', 'start', 'stop', 'restart', 'adopt', 'rename', 'prune', 'forget', 'status']
+function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => []) {
+  const ACTIONS = ['list', 'start', 'stop', 'restart', 'adopt', 'rename', 'prune', 'forget', 'status', 'walk', 'heel']
   const PROPERTIES = {
     action: { type: 'string', enum: ACTIONS },
     dog: { type: 'string', maxLength: 128, allowEmpty: false },
@@ -165,10 +218,22 @@ function buildTool(service, noticeFor) {
     cwd: { type: 'string', maxLength: 1024 },
     state: { type: 'string', enum: ['stopped', 'dead_session'] },
     olderThanMs: { type: 'integer', min: 0 },
+    objective: { type: 'string', maxLength: 16384 },
+    resumeFrom: { type: 'string', maxLength: 128, allowEmpty: false },
+    enabled: { type: 'boolean' },
+    scope: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } },
+        allowCommands: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 512 } },
+      },
+      additionalProperties: false,
+    },
   }
+  const withWalker = dog => ({ ...dog, walker: walkers.forDog(dog.name) ?? null })
   return {
     name: 'acp_kennel',
-    description: 'Manage the pack of named ACP agents ("dogs"): list what you can see, start a dog, stop it (the record survives), restart a stopped dog when the peer can restore sessions, adopt a stopped dog left by another session in the same working directory, rename it (the server appends a fresh timestamp), and prune or forget records. Only visible dogs can be touched.',
+    description: 'Manage the pack of named ACP agents ("dogs"): list what you can see, start a dog, stop it (the record survives), restart a stopped dog when the peer can restore sessions, adopt a stopped dog left by another session in the same working directory, rename it (the server appends a fresh timestamp), prune or forget records, and walk a dog with a dedicated subagent (walk) under the session-level heel mode. Only visible dogs can be touched.',
     parameters: parameters(PROPERTIES, ['action']),
     output: output(KENNEL_SHAPE),
     async execute(args, exec) {
@@ -181,20 +246,21 @@ function buildTool(service, noticeFor) {
       const action = String(args.action)
       const agent = exec?.agent
       const notice = agent?.session?.id ? noticeFor(agent.session.id) : null
-      const result = { action, notice, dogs: [], adoptable: [], counts: {}, dog: null, removed: [] }
+      const result = { action, notice, dogs: [], adoptable: [], counts: {}, dog: null, removed: [], walker: null, heel: null, resumed: [] }
       try {
         switch (action) {
           case 'list': {
             const listed = await service.list(agent)
-            result.dogs = listed.own
-            result.adoptable = listed.adoptable
+            result.dogs = listed.own.map(withWalker)
+            result.adoptable = listed.adoptable.map(withWalker)
             result.counts = listed.counts
+            result.walker = { status: walkers.status(), active: walkers.list(), diagnostics: diagnosticsOf() }
             break
           }
           case 'status': {
             const snapshot = await service.snapshot(agent)
-            result.dogs = snapshot.own
-            result.adoptable = snapshot.adoptable
+            result.dogs = snapshot.own.map(withWalker)
+            result.adoptable = snapshot.adoptable.map(withWalker)
             result.counts = snapshot.counts
             break
           }
@@ -232,6 +298,49 @@ function buildTool(service, noticeFor) {
             result.dog = await service.forget(agent, requireDog(args, 'forget'))
             break
           }
+          case 'walk': {
+            const objective = typeof args.objective === 'string' ? args.objective.trim() : ''
+            if (objective.length === 0) throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'objective is required for walk')
+            const sources = [args.dog, args.resumeFrom].filter(value => typeof value === 'string' && value.length > 0)
+            if (sources.length > 1) throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'dog and resumeFrom are mutually exclusive')
+            const softCap = settings().walkSoftCap
+            if (walkers.list().length >= softCap) {
+              const busy = walkers.list().map(item => item.dog).filter(Boolean)
+              throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'walker limit reached (' + softCap + ')', { candidates: busy })
+            }
+            let dog
+            if (typeof args.dog === 'string' && args.dog.length > 0) {
+              dog = await service.resolve(agent, args.dog)
+              if (walkers.childForDog(dog.name)) {
+                throw new AcpError(ACP_ERROR.INVALID_REQUEST, dog.name + ' is already being walked')
+              }
+            } else {
+              dog = await service.start(agent, { target: args.target, name: args.name, cwd: args.cwd })
+              if (typeof args.resumeFrom === 'string' && args.resumeFrom.length > 0) {
+                const old = await service.resolve(agent, args.resumeFrom)
+                result.resumed = await service.resumeSessions(agent, dog.name, old.acpSessionIds ?? [])
+              }
+            }
+            const scope = normalizeScope(args.scope, dog.cwd)
+            result.dog = dog
+            result.walker = await walkers.spawn({
+              parent: agent,
+              dog,
+              objective,
+              scope,
+              name: args.name ? 'walker-' + String(args.name).toLowerCase().replace(/[^a-z0-9-]+/g, '-') : undefined,
+              model: settings().walkModel ?? undefined,
+              cwd: dog.cwd,
+              signal: exec?.signal,
+            })
+            break
+          }
+          case 'heel': {
+            const key = heelKey(agent)
+            if (!key) throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'this session has no id to hold heel state')
+            result.heel = await service.setHeel(key, args.enabled === true)
+            break
+          }
           default:
             throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'unknown kennel action ' + action)
         }
@@ -248,6 +357,13 @@ function requireDog(args, action) {
     throw new AcpError(ACP_ERROR.INVALID_REQUEST, 'dog is required for ' + action)
   }
   return args.dog
+}
+
+/** The session whose heel switch governs this agent (root, when it has a parent). */
+function heelKey(agent) {
+  const header = agent?.session?.header
+  const id = header?.parentSession ?? agent?.session?.id ?? header?.id
+  return typeof id === 'string' && id.length > 0 ? id : null
 }
 
 export { composeName }
