@@ -783,7 +783,7 @@ window.__ModuleLoader__.load({
 
     const BOARD_TAB_ID = 'dsh-acpet-kennel'
     const BOARD_PATH = 'acpet/kennel'
-    const COLUMNS = ['name', 'target', 'state', 'owner', 'cwd', 'probe', 'turn']
+    const COLUMNS = ['name', 'target', 'state', 'walker', 'owner', 'cwd', 'probe', 'turn']
     const BOARD_NS = 'dsh-acpet.board'
 
     const boardZh = {
@@ -799,10 +799,20 @@ window.__ModuleLoader__.load({
       'col.name': '名字',
       'col.target': 'target',
       'col.state': '状态',
+      'col.walker': 'walker',
       'col.owner': '主人',
       'col.cwd': '工作目录',
       'col.probe': '探测',
       'col.turn': '在途',
+      'walker.none': '—',
+      'walker.starting': '启动中',
+      'walker.walking': '遛狗中',
+      'walker.idle': '等待',
+      'walker.settled': '已结束',
+      'walker.finished': '已完成',
+      'walker.failed': '失败',
+      'walker.abandoned': '已放弃',
+      'walker.disabled': 'Walker 不可用',
       'state.running': '运行中',
       'state.stopped': '已停止',
       'state.dead_session': '会话失效',
@@ -820,10 +830,20 @@ window.__ModuleLoader__.load({
       'col.name': 'Name',
       'col.target': 'target',
       'col.state': 'State',
+      'col.walker': 'walker',
       'col.owner': 'Owner',
       'col.cwd': 'Working dir',
       'col.probe': 'Probe',
       'col.turn': 'Turn',
+      'walker.none': '—',
+      'walker.starting': 'starting',
+      'walker.walking': 'walking',
+      'walker.idle': 'idle',
+      'walker.settled': 'settled',
+      'walker.finished': 'finished',
+      'walker.failed': 'failed',
+      'walker.abandoned': 'abandoned',
+      'walker.disabled': 'walker unavailable',
       'state.running': 'running',
       'state.stopped': 'stopped',
       'state.dead_session': 'dead session',
@@ -932,10 +952,15 @@ window.__ModuleLoader__.load({
 
     function BoardRow({ dog, t }) {
       const probe = dog.lastProbe ? [dog.lastProbe.version, dog.lastProbe.quirks ? 'q' + dog.lastProbe.quirks : null].filter(Boolean).join(' · ') : '—'
+      const walker = dog.walker ?? null
+      const walkerCell = walker === null
+        ? t('walker.none')
+        : t('walker.' + walker.state) + (walker.forced ? ' · F' : '')
       return h('tr', null,
         h('td', { style: boardStyles.td }, dog.name),
         h('td', { style: boardStyles.td }, dog.target),
         h('td', { style: boardStyles.td }, t('state.' + dog.state)),
+        h('td', { style: withStyle(boardStyles.td, boardStyles.dim), title: walker?.objective ?? '' }, walkerCell),
         h('td', { style: boardStyles.td }, String(dog.ownerSessionId ?? '').slice(-6)),
         h('td', { style: withStyle(boardStyles.td, boardStyles.dim), title: dog.cwd }, dog.cwd),
         h('td', { style: withStyle(boardStyles.td, boardStyles.dim) }, probe),

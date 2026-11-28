@@ -16,7 +16,7 @@ import { composeName } from './host/kennel/names.js'
 import { createKennelService } from './host/kennel/service.js'
 import { createKennelStore, kennelFile, resolveDataDir } from './host/kennel/store.js'
 import { createStreamHandlers, createTickets } from './host/kennel/stream.js'
-import { createWalkerRegistry } from './host/walker/registry.js'
+import { createWalkerRegistry, WALKER_STATE } from './host/walker/registry.js'
 import { normalizeScope } from './host/walker/scope.js'
 import { getShared, setShared } from './host/shared.js'
 
@@ -39,6 +39,20 @@ export const Config = Schema.object({
 
 const TICKET_PATH = '/acpet/kennel/ticket'
 const STREAM_PATH = '/acpet/kennel/stream'
+const HEEL_PATH = '/acpet/kennel/heel'
+
+/** Read a small JSON body; anything larger is refused without buffering it. */
+async function readJson(req, limit = 4096) {
+  let size = 0
+  const chunks = []
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw new Error('body too large')
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  return text.length > 0 ? JSON.parse(text) : {}
+}
 
 const KENNEL_SHAPE = {
   action: S.string(),
@@ -119,7 +133,6 @@ export function apply(ctx, config = {}) {
       return typeof teams?.isEnabled === 'function' ? teams.isEnabled(agent) === true : false
     } catch { return false }
   }
-  /** The session whose heel switch governs this agent (root, when it has a parent). */
   const heelKeyFor = agent => {
     const header = agent?.session?.header
     const id = header?.parentSession ?? agent?.session?.id
@@ -153,6 +166,34 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => systemPrompt.section({ name: 'dshAcpetKennel', order: 30, text: kennelPrompt() }))
   }
 
+  // The board sees the walker relationship without a second subscription.
+  const decorateDog = dog => ({ ...dog, walker: walkers.forDog(dog.name) ?? null })
+
+  // A settled child means its turn is over: per the same-life-and-death rule the
+  // dog it was walking stops too (the record survives, restart stays manual).
+  const reapSettledWalkers = async () => {
+    const agents = get('agents')
+    if (typeof agents?.get !== 'function') return
+    for (const record of walkers.list()) {
+      if (record.state !== WALKER_STATE.WALKING && record.state !== WALKER_STATE.STARTING) continue
+      if (Date.now() - record.startedAt < 15000) continue
+      let live = null
+      try { live = agents.get(record.childId) ?? null } catch { live = null }
+      if (live !== null) continue
+      walkers.setState(record.childId, WALKER_STATE.FINISHED)
+      if (record.dog !== null) {
+        service.undesignateWalker(record.dog)
+        await service.stopForSystem(record.dog, 'walker-finished').catch(() => null)
+      }
+      walkers.release(record.childId)
+    }
+  }
+  ctx.effect(() => {
+    const timer = setInterval(() => { void reapSettledWalkers() }, 8000)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  })
+
   // The board's stream: same origin, no ambient credential, so every request
   // passes the front door and then a single-use ticket bound to one session.
   const webServer = get('webServer')
@@ -161,6 +202,7 @@ export function apply(ctx, config = {}) {
     const handlers = createStreamHandlers({
       service,
       tickets,
+      decorate: decorateDog,
       authorize: req => {
         const connection = get('connection')
         if (!connection?.requestRejection) return undefined
@@ -272,6 +314,12 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
           }
           case 'stop': {
             result.dog = await service.stop(agent, requireDog(args, 'stop'))
+            const walkerId = walkers.childForDog(result.dog.name)
+            if (walkerId !== null) {
+              walkers.setState(walkerId, WALKER_STATE.FINISHED)
+              walkers.release(walkerId)
+            }
+            service.undesignateWalker(result.dog.name)
             break
           }
           case 'restart': {
@@ -296,6 +344,9 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
           }
           case 'forget': {
             result.dog = await service.forget(agent, requireDog(args, 'forget'))
+            const walkerId = walkers.childForDog(result.dog.name)
+            if (walkerId !== null) walkers.release(walkerId)
+            service.undesignateWalker(result.dog.name)
             break
           }
           case 'walk': {
@@ -332,6 +383,7 @@ function buildTool(service, walkers, noticeFor, settings, diagnosticsOf = () => 
               model: settings().walkModel ?? undefined,
               cwd: dog.cwd,
               signal: exec?.signal,
+              onMinted: childId => service.designateWalker(dog.name, childId),
             })
             break
           }

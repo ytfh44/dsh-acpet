@@ -95,3 +95,14 @@ test('the public projection never leaks process handles', () => {
   ])
   assert.equal(view.ageMs, 500)
 })
+
+test('a designated walker session may see the dog it walks', () => {
+  const dog = dogOf({ state: DOG_STATE.RUNNING })
+  const walkerViewer = { sessionId: 'session-walker-x', cwd: 'E:\\repo' }
+  assert.equal(visibilityOf(dog, walkerViewer), null, 'a walker is not the owner')
+  assert.equal(visibilityOf(dog, walkerViewer, 'session-walker-x'), 'own')
+  const split = splitFor([dog], walkerViewer, name => (name === 'alpha' ? 'session-walker-x' : null))
+  assert.deepEqual(split.own.map(item => item.name), ['alpha'])
+  assert.deepEqual(split.adoptable, [])
+  assert.equal(splitFor([dog], walkerViewer).own.length, 0, 'without designation it stays invisible')
+})

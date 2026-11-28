@@ -58,7 +58,7 @@ export const HEARTBEAT = ': ping\n\n'
  * @param {object} options - pack service and authorization.
  * @returns {{ticket: Function, stream: Function, sockets: Set, dispose: Function}}
  */
-export function createStreamHandlers({ service, tickets, authorize, viewerFor, heartbeatMs = 15000, now = () => Date.now() }) {
+export function createStreamHandlers({ service, tickets, authorize, viewerFor, decorate, heartbeatMs = 15000, now = () => Date.now() }) {
   const sockets = new Set()
 
   const reject = (res, rejection) => {
@@ -118,9 +118,18 @@ export function createStreamHandlers({ service, tickets, authorize, viewerFor, h
       res.write(': connected\n\n')
       let closed = false
       const viewer = viewerFor?.(sessionId) ?? null
-      const payloadOf = async () => (viewer
-        ? await service.snapshotFor(viewer)
-        : await service.snapshot({ session: { id: sessionId, header: { cwd: '' } } }))
+      const decorator = typeof decorate === 'function' ? decorate : null
+      const payloadOf = async () => {
+        const snapshot = viewer
+          ? await service.snapshotFor(viewer)
+          : await service.snapshot({ session: { id: sessionId, header: { cwd: '' } } })
+        if (decorator === null) return snapshot
+        return {
+          ...snapshot,
+          own: snapshot.own.map(decorator),
+          adoptable: snapshot.adoptable.map(decorator),
+        }
+      }
       const send = async (initial = false) => {
         if (closed) return
         try {

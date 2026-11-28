@@ -65,8 +65,13 @@ export function markDeadSession(dog, now = Date.now()) {
  * @param {{sessionId: string, cwd: string}} viewer - owner session and its cwd.
  * @returns {'own'|'adoptable'|null} visibility, or null when hidden.
  */
-export function visibilityOf(dog, viewer) {
+/**
+ * Which viewer may see a dog: its owner, or the walker session the owner
+ * designated for it (a walker is a child session, so it is never the owner).
+ */
+export function visibilityOf(dog, viewer, trusteeSessionId = null) {
   if (dog.ownerSessionId === viewer.sessionId) return 'own'
+  if (trusteeSessionId !== null && trusteeSessionId === viewer.sessionId) return 'own'
   if (dog.ownerCwd !== viewer.cwd) return null
   return dog.state === DOG_STATE.RUNNING ? null : 'adoptable'
 }
@@ -77,11 +82,11 @@ export function visibilityOf(dog, viewer) {
  * @param {{sessionId: string, cwd: string}} viewer - requesting session.
  * @returns {{own: object[], adoptable: object[]}} visible records.
  */
-export function splitFor(dogs, viewer) {
+export function splitFor(dogs, viewer, trusteeOf = () => null) {
   const own = []
   const adoptable = []
   for (const dog of dogs) {
-    const visibility = visibilityOf(dog, viewer)
+    const visibility = visibilityOf(dog, viewer, trusteeOf(dog.name))
     if (visibility === 'own') own.push(dog)
     else if (visibility === 'adoptable') adoptable.push(dog)
   }

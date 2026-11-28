@@ -12,7 +12,7 @@ import { AcpError, ACP_ERROR } from '../errors.js'
 import { composeName, isValidBase, toBase } from './names.js'
 import {
   DOG_STATE, checkCapacity, countsOf, createDog, markDeadSession, markRunning, markStopped,
-  publicDog, splitFor,
+  publicDog, splitFor, visibilityOf,
 } from './state.js'
 
 /** Verbs the pack accepts for one dog. */
@@ -29,6 +29,8 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
   const live = new Map()
   /** root session id → heel enabled */
   const heel = new Map()
+  /** dog name → the walker session allowed to drive it (memory only) */
+  const walkerOf = new Map()
   let seq = 0
   let loaded = false
   let disposed = false
@@ -72,11 +74,10 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
     return { sessionId: String(sessionId ?? 'unknown'), cwd }
   }
 
-  const byName = (viewer, name) => {    const dog = dogs.get(String(name ?? ''))
+  const byName = (viewer, name) => {
+    const dog = dogs.get(String(name ?? ''))
     if (!dog) throw new KennelError(ACP_ERROR.SESSION_UNKNOWN, 'no dog named ' + String(name))
-    const visibility = dog.ownerSessionId === viewer.sessionId
-      ? 'own'
-      : (dog.ownerCwd === viewer.cwd && dog.state !== DOG_STATE.RUNNING ? 'adoptable' : null)
+    const visibility = visibilityOf(dog, viewer, walkerOf.get(dog.name) ?? null)
     if (!visibility) throw new KennelError(ACP_ERROR.INVALID_REQUEST, 'dog ' + dog.name + ' is not visible to this session')
     return dog
   }
@@ -141,7 +142,7 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
   /** Project the pack for an explicit viewer (the stream has no agent). */
   const listedFor = async viewer => {
     await ensureLoaded()
-    const split = splitFor(dogs.values(), viewer)
+    const split = splitFor(dogs.values(), viewer, name => walkerOf.get(name) ?? null)
     return {
       own: split.own.map(dog => publicDog(dog, now())),
       adoptable: split.adoptable.map(dog => publicDog(dog, now(), { adoptable: true })),
@@ -239,6 +240,38 @@ export function createKennelService({ ctx, config, core, settings, store, now = 
       await ensureLoaded()
       const dog = byName(viewerOf(agent), name)
       await stopDog(dog, { force })
+      emit()
+      await persist()
+      return dog
+    },
+
+    /**
+     * Register the walker session that may drive a dog. The dog's owner stays
+     * the caller: the walker is a child session and only gains access.
+     */
+    designateWalker(name, sessionId) {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+      walkerOf.set(String(name), sessionId)
+      return sessionId
+    },
+
+    /** Drop a walker designation (walker ended). */
+    undesignateWalker(name) {
+      return walkerOf.delete(String(name))
+    },
+
+    /** The walker session designated for a dog, if any. */
+    walkerOf(name) {
+      return walkerOf.get(String(name)) ?? null
+    },
+
+    /** Stop a dog on the component's own authority (walker ended, no caller). */
+    async stopForSystem(name, reason = 'walker-ended') {
+      await ensureLoaded()
+      const dog = dogs.get(String(name)) ?? null
+      if (dog === null || dog.state !== DOG_STATE.RUNNING) return null
+      await stopDog(dog, { force: false })
+      onDiagnostic?.({ kind: 'kennel-system-stop', dog: dog.name, reason })
       emit()
       await persist()
       return dog

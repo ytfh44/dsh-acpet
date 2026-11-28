@@ -139,7 +139,7 @@ export function createWalkerRegistry({ ctx, settings, onDiagnostic, now = () => 
      * Spawn one walker for one dog.
      * @returns {Promise<{childId: string, name: string|null}>}
      */
-    async spawn({ parent, dog, objective, scope, name, model, cwd, signal }) {
+    async spawn({ parent, dog, objective, scope, name, model, cwd, signal, onMinted }) {
       const verdict = canWalk()
       if (!verdict.ok) throw new Error(refusalOf(verdict) ?? 'walker unavailable')
       const subagents = get('subagents')
@@ -147,6 +147,9 @@ export function createWalkerRegistry({ ctx, settings, onDiagnostic, now = () => 
       const childId = mintWalkerId(newId())
       pending.set(childId, { dog, objective, scope, name })
       try {
+        // The caller may need this id before the child runs (the dog's owner
+        // designates it as trustee), so announce it before starting the turn.
+        onMinted?.(childId)
         await subagents.startActivation({
           provider: 'spawn',
           label: 'walker ' + dog.name,
